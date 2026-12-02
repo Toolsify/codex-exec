@@ -1,0 +1,36 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+
+sub save_bytes {
+    my ($path, $bytes) = @_;
+    open my $fh, '>:raw', $path or die "open $path: $!";
+    print {$fh} $bytes;
+    close $fh or die "close $path: $!";
+}
+
+my $log = "$ENV{HOME}/fake";
+open my $calls, '>>', "$log/calls" or die $!;
+print {$calls} "call\n";
+close $calls or die $!;
+save_bytes("$log/argv", join("\0", @ARGV, ''));
+binmode STDIN;
+save_bytes("$log/stdin", do { local $/; <STDIN> } // '');
+use Cwd qw(getcwd);
+save_bytes("$log/cwd", getcwd());
+for (my $i = 0; $i < @ARGV - 1; $i++) {
+    save_bytes($ARGV[$i + 1], "fake answer\n") if $ARGV[$i] eq '-o';
+}
+print qq({"type":"fake"}\n);
+print STDERR "fake diagnostic\n";
+if ($ENV{FAKE_WAIT}) {
+    for my $sig (qw(INT TERM)) {
+        $SIG{$sig} = sub {
+            save_bytes("$log/signal", $sig);
+            exit($sig eq 'TERM' ? 143 : 130);
+        };
+    }
+    save_bytes("$log/pid", $$);
+    sleep 30;
+}
+exit($ENV{FAKE_EXIT} // 0);
