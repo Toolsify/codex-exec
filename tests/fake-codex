@@ -19,7 +19,15 @@ save_bytes("$log/stdin", do { local $/; <STDIN> } // '');
 use Cwd qw(getcwd);
 save_bytes("$log/cwd", getcwd());
 for (my $i = 0; $i < @ARGV - 1; $i++) {
-    save_bytes($ARGV[$i + 1], "fake answer\n") if $ARGV[$i] eq '-o';
+    next unless $ARGV[$i] eq '-o';
+    my $path = $ARGV[$i + 1];
+    if ($ENV{FAKE_REPLACE_LAST}) {
+        save_bytes("$log/umask", sprintf('%03o', umask));
+        save_bytes("$path.tmp", "replacement answer\n");
+        rename "$path.tmp", $path or die "replace $path: $!";
+    } else {
+        save_bytes($path, "fake answer\n");
+    }
 }
 print qq({"type":"fake"}\n);
 print STDERR "fake diagnostic\n";

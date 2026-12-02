@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-tests=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+tests=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
 real_home=$HOME
 test_home=$(mktemp -d /tmp/cx-tests-XXXXXXXX)
 test_home=$(cd -P "$test_home" && pwd)
@@ -11,8 +11,7 @@ export TMPDIR="$test_home/tmp"
 mkdir -p "$TMPDIR" "$test_home/bin" "$test_home/work"
 cp "$tests/fake-codex" "$test_home/bin/codex"
 chmod +x "$test_home/bin/codex"
-# A wrapper may use fnm's Node. Keep all directories containing a real codex off PATH.
-if node_path=$(command -v node); then ln -s "$node_path" "$test_home/bin/node"; fi
+# Only the fake CLI and stock system utilities are available to the test processes.
 if PATH=/usr/bin:/bin command -v codex >/dev/null; then
     echo 'The system PATH contains a real codex and cannot isolate the missing-CLI test.' >&2
     exit 1

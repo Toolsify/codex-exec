@@ -134,6 +134,16 @@ printf %s 'two words one more' > "$expected"
 cmp "$expected" "$fake/stdin" || fail 'multiple positional words joined incorrectly'
 pass 'native argv boundaries and positional prompt bytes survive verbatim'
 
+new_run
+/usr/bin/perl -e '
+    my ($cx, $out) = @ARGV;
+    exec $cx, "--out-dir", $out, "task:\xff\n", "--", "--add-dir", "dir:\x80" or die $!;
+' "$cx" "$out" >"$stdout" 2>"$stderr"
+args_are --add-dir "$(printf 'dir:\200')"
+printf 'task:\377\n' > "$expected"
+cmp "$expected" "$fake/stdin" && cmp "$expected" "$out/task.md" || fail 'non-UTF-8 prompt bytes changed'
+pass 'non-UTF-8 native argv and positional prompt bytes survive verbatim'
+
 mkdir 'nested dir'
 # NUL and trailing newlines are representable on stdin and in a task file.
 printf 'a\000b\r\n\n\n' > 'task input'
@@ -174,6 +184,14 @@ if grep -Fq 'fake answer' "$stdout" "$stderr"; then fail 'non-TTY leaked last me
 pass 'all six private artifacts, exit status 23 and non-TTY summary'
 
 new_run
+(umask 022; FAKE_REPLACE_LAST=1 run task)
+test "$(cat "$fake/umask")" = 022 || fail 'codex did not inherit the caller umask'
+test "$(cat "$out/last.txt")" = 'replacement answer' || fail 'last message was not replaced'
+/usr/bin/perl -e 'exit ((((lstat $ARGV[0])[2] & 07777) == 0600) ? 0 : 1)' "$out/last.txt" ||
+    fail 'replacement last.txt has incorrect permissions'
+pass 'an atomically replaced last.txt ends with mode 0600 while codex inherits umask 022'
+
+new_run
 before=$(wc -l < "$fake/calls")
 run --dry-run --fast 'secret prompt' -- --add-dir 'a b'
 printf '%s\n' codex exec --json -o "$out/last.txt" -c service_tier=fast --add-dir 'a b' - > "$expected"
@@ -183,13 +201,13 @@ pass 'dry-run prints only argv and neither invokes codex nor creates artifacts'
 
 new_run
 status_is 64 run --unknown
-test -s "$stderr" || fail 'usage error lacks diagnostic'
+grep -Fq -- '--unknown' "$stderr" || fail 'usage error lacks option-specific diagnostic'
 status_is 64 run --sandbox unmatched 'task'
 status_is 64 run --model
 status_is 64 run --task-file 'task input' 'extra task'
 mv "$HOME/bin/codex" "$HOME/bin/hidden-codex"
 status_is 127 run 'task'
-test -s "$stderr" || fail 'missing codex lacks diagnostic'
+grep -Eiq 'exec codex|codex executable not found' "$stderr" || fail 'missing codex lacks diagnostic'
 mv "$HOME/bin/hidden-codex" "$HOME/bin/codex"
 pass 'invalid usage and missing CLI have distinct exit codes'
 
