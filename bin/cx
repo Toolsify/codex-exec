@@ -141,7 +141,7 @@ function reserveOutputs(dir) {
   const existing = fs.readdirSync(dir);
   const collision = artifacts.find(name => existing.includes(name));
   if (collision) usageError(`output already exists: ${path.join(dir, collision)}`);
-  if ((stat.mode & 0o777) !== 0o700) {
+  if ((stat.mode & 0o7777) !== 0o700) {
     if (existing.length) usageError('choose an empty out-dir or a directory with mode 0700');
     fs.chmodSync(dir, 0o700);
   }
@@ -215,6 +215,26 @@ async function main() {
   } finally {
     process.umask(mask);
   }
+  function finish(code) {
+    fs.writeFileSync(files['exit.code'], code + '\n');
+    for (const fd of Object.values(files)) fs.closeSync(fd);
+    fs.writeSync(2, `cx: exit ${code}; last: ${path.join(dir, 'last.txt')}\n`);
+  }
+  // Reading stdin or opening a task FIFO can block before a child exists.
+  function cancelInput(signal) {
+    const code = 128 + os.constants.signals[signal];
+    finish(code);
+    removeInputHandlers();
+    // Re-raise with the default disposition. Node's normal shutdown can wait
+    // forever for a filesystem worker blocked inside open(2) on a FIFO.
+    process.kill(process.pid, signal);
+  }
+  function removeInputHandlers() {
+    process.off('SIGINT', cancelInput);
+    process.off('SIGTERM', cancelInput);
+  }
+  process.on('SIGINT', cancelInput);
+  process.on('SIGTERM', cancelInput);
   console.error(`cx: out-dir: ${dir}`);
   let code = 74;
   try {
@@ -222,7 +242,9 @@ async function main() {
     await saveTask(opts, files['task.md']);
     const input = fs.openSync(path.join(dir, 'task.md'), 'r');
     try {
-      code = await runCodex(argv, cwd, [input, files['events.jsonl'], files['stderr.log']]);
+      const result = runCodex(argv, cwd, [input, files['events.jsonl'], files['stderr.log']]);
+      removeInputHandlers();
+      code = await result;
     } catch (err) {
       if (err.code === 'ENOENT') {
         code = 127;
@@ -232,9 +254,8 @@ async function main() {
       fs.closeSync(input);
     }
   } finally {
-    fs.writeFileSync(files['exit.code'], code + '\n');
-    for (const fd of Object.values(files)) fs.closeSync(fd);
-    console.error(`cx: exit ${code}; last: ${path.join(dir, 'last.txt')}`);
+    removeInputHandlers();
+    finish(code);
   }
   process.exitCode = code;
   if (process.stdout.isTTY) process.stdout.write(fs.readFileSync(path.join(dir, 'last.txt')));
