@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const usage = `Usage: cx [options] [--task-file FILE | task words...] [-- native args...]
+  -m, --model MODEL       Codex model
+  -e, --effort EFFORT     Set model_reasoning_effort
+      --tier TIER         Set service_tier (including default)
+      --fast              Same as --tier fast
+      --sandbox MODE      yolo | ws | ro
+  -C, --cd DIR            Run codex in DIR
+      --task-file FILE    Read prompt from FILE (otherwise words or stdin)
+      --out-dir DIR       Output directory
+      --dry-run           Print argv, one argument per line
+  -h, --help              Show usage
+`;
+const configKeys = new Set(['CX_MODEL', 'CX_EFFORT', 'CX_TIER', 'CX_SANDBOX', 'CX_OUT_ROOT']);
+const valueOptions = new Map([
+  ['-m', 'model'], ['--model', 'model'], ['-e', 'effort'], ['--effort', 'effort'],
+  ['--tier', 'tier'], ['--sandbox', 'sandbox'], ['-C', 'cd'], ['--cd', 'cd'],
+  ['--task-file', 'file'], ['--out-dir', 'out'],
+]);
+
+function usageError(message) {
+  throw Object.assign(new Error(message), { exitCode: 64 });
+}
+
+function parseArgs(args) {
+  const delimiter = args.indexOf('--');
+  const head = delimiter < 0 ? args : args.slice(0, delimiter);
+  const opts = { native: delimiter < 0 ? [] : args.slice(delimiter + 1), words: [] };
+  for (let i = 0; i < head.length; i++) {
+    const arg = head[i];
+    if (valueOptions.has(arg)) {
+      if (++i === head.length) usageError(`missing value for ${arg}`);
+      opts[valueOptions.get(arg)] = head[i];
+    } else if (arg === '--fast') {
+      opts.tier = 'fast';
+    } else if (arg === '--dry-run') {
+      opts.dry = true;
+    } else if (arg === '--help' || arg === '-h') {
+      opts.help = true;
+      return opts;
+    } else if (arg.startsWith('-')) {
+      usageError(`unknown option ${arg} (see cx --help)`);
+    } else {
+      opts.words = head.slice(i);
+      break;
+    }
+  }
+  if (opts.file !== undefined && opts.words.length) usageError('supply either task words or --task-file');
+  if ([opts.file, opts.cd, opts.out].includes('')) usageError('expected a nonempty path');
+  return opts;
+}
+
+function loadDefaults() {
+  const file = process.env.CX_CONFIG || path.join(os.homedir(), '.config/cx/defaults.env');
+  const values = {};
+  let source;
+  try {
+    source = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return values;
+    throw err;
+  }
+  for (const [i, line] of source.split(/\r?\n/).entries()) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    const match = /^\s*([A-Za-z_][A-Za-z_0-9]*)=(.*)$/s.exec(line);
+    if (match && configKeys.has(match[1])) values[match[1]] = match[2];
+    else console.error(`cx: ${file}:${i + 1}: ignoring ${match ? 'unknown key ' + match[1] : 'malformed line'}`);
+  }
+  return values;
+}
+
+// Examine native flags for conflicts without rewriting their spelling or order.
+function nativeOverrides(args) {
+  const seen = new Set();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') break;
+    if (/^(--model(?:=|$)|-m)/.test(arg)) {
+      seen.add('model');
+      if (arg === '-m' || arg === '--model') i++;
+    } else if (/^(--sandbox(?:=|$)|-s)/.test(arg)) {
+      seen.add('sandbox');
+      if (arg === '-s' || arg === '--sandbox') i++;
+    } else if (['--dangerously-bypass-approvals-and-sandbox', '--approve-for-me', '--full-auto'].includes(arg)) {
+      seen.add('sandbox');
+    } else if (/^(--config(?:=|$)|-c)/.test(arg)) {
+      const value = arg === '-c' || arg === '--config' ? args[++i] : arg.replace(/^(--config=|-c=?)/, '');
+      const key = /^\s*([^=]+?)\s*=/.exec(value || '')?.[1];
+      if (key === 'model_reasoning_effort') seen.add('effort');
+      if (key === 'service_tier') seen.add('tier');
+    }
+  }
+  return seen;
+}
+
+function buildArgv(opts, defaults, dir, cwd) {
+  const argv = ['codex', 'exec', '--json', '-o', path.join(dir, 'last.txt')];
+  const native = nativeOverrides(opts.native);
+  function value(name) {
+    if (native.has(name)) return undefined;
+    const key = 'CX_' + name.toUpperCase();
+    return opts[name] ?? ((process.env[key] ?? defaults[key]) || undefined);
+  }
+  const model = value('model');
+  const effort = value('effort');
+  const tier = value('tier');
+  const sandbox = value('sandbox');
+  if (model !== undefined) argv.push('-m', model);
+  if (effort !== undefined) argv.push('-c', 'model_reasoning_effort=' + effort);
+  if (tier !== undefined) argv.push('-c', 'service_tier=' + tier);
+  if (sandbox === 'yolo') argv.push('--dangerously-bypass-approvals-and-sandbox');
+  else if (sandbox === 'ws') argv.push('-s', 'workspace-write');
+  else if (sandbox === 'ro') argv.push('-s', 'read-only');
+  else if (sandbox !== undefined) usageError('expected --sandbox yolo, ws or ro');
+  if (opts.cd !== undefined) argv.push('-C', cwd);
+  return argv.concat(opts.native, '-');
+}
+
+function outputDir(opts, defaults) {
+  if (opts.out) return path.resolve(opts.out);
+  const root = (process.env.CX_OUT_ROOT ?? defaults.CX_OUT_ROOT) || path.join(os.homedir(), '.cache/cx/runs');
+  const now = new Date();
+  const two = n => String(n).padStart(2, '0');
+  const date = [now.getFullYear(), two(now.getMonth() + 1), two(now.getDate())].join('');
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(two).join('');
+  return path.resolve(root, `${date}-${time}-${process.pid}`);
+}
+
+const artifacts = ['task.md', 'cmd.txt', 'events.jsonl', 'last.txt', 'stderr.log', 'exit.code'];
+function reserveOutputs(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory()) usageError('out-dir must be a directory (not a symlink)');
+  const existing = fs.readdirSync(dir);
+  const collision = artifacts.find(name => existing.includes(name));
+  if (collision) usageError(`output already exists: ${path.join(dir, collision)}`);
+  if ((stat.mode & 0o777) !== 0o700) {
+    if (existing.length) usageError('choose an empty out-dir or a directory with mode 0700');
+    fs.chmodSync(dir, 0o700);
+  }
+  const files = {};
+  try {
+    for (const name of artifacts) files[name] = fs.openSync(path.join(dir, name), 'wx', 0o600);
+  } catch (err) {
+    for (const [name, fd] of Object.entries(files)) {
+      fs.closeSync(fd);
+      fs.unlinkSync(path.join(dir, name));
+    }
+    throw err;
+  }
+  return files;
+}
+
+async function saveTask(opts, fd) {
+  if (opts.words.length) {
+    fs.writeFileSync(fd, opts.words.join(' '));
+  } else {
+    const input = opts.file !== undefined ? fs.createReadStream(opts.file) : process.stdin;
+    for await (const chunk of input) fs.writeFileSync(fd, chunk);
+  }
+}
+
+function runCodex(argv, cwd, stdio) {
+  const child = spawn(argv[0], argv.slice(1), { cwd, stdio, detached: true });
+  let deadline;
+  function send(signal) {
+    try {
+      process.kill(-child.pid, signal);
+    } catch (err) {
+      if (err.code !== 'ESRCH') throw err;
+    }
+  }
+  function forward(signal) {
+    if (!child.pid) return;
+    send(signal);
+    if (!deadline) deadline = setTimeout(() => send('SIGKILL'), 1500);
+  }
+  process.on('SIGINT', forward);
+  process.on('SIGTERM', forward);
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve(code ?? (128 + os.constants.signals[signal])));
+  }).finally(() => {
+    if (deadline) {
+      clearTimeout(deadline);
+      send('SIGKILL'); // A descendant might outlive a child that handled the signal.
+    }
+    process.off('SIGINT', forward);
+    process.off('SIGTERM', forward);
+  });
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) return process.stdout.write(usage);
+  const defaults = loadDefaults();
+  const dir = outputDir(opts, defaults);
+  const cwd = path.resolve(opts.cd ?? '.');
+  const argv = buildArgv(opts, defaults, dir, cwd);
+  const listing = argv.join('\n') + '\n';
+  if (opts.dry) return process.stdout.write(listing);
+
+  if (!fs.statSync(cwd).isDirectory()) usageError('working directory must be a directory');
+  const mask = process.umask(0o077);
+  let files;
+  try {
+    files = reserveOutputs(dir);
+  } finally {
+    process.umask(mask);
+  }
+  console.error(`cx: out-dir: ${dir}`);
+  let code = 74;
+  try {
+    fs.writeFileSync(files['cmd.txt'], listing);
+    await saveTask(opts, files['task.md']);
+    const input = fs.openSync(path.join(dir, 'task.md'), 'r');
+    try {
+      code = await runCodex(argv, cwd, [input, files['events.jsonl'], files['stderr.log']]);
+    } catch (err) {
+      if (err.code === 'ENOENT') {
+        code = 127;
+        console.error('cx: codex executable not found');
+      } else throw err;
+    } finally {
+      fs.closeSync(input);
+    }
+  } finally {
+    fs.writeFileSync(files['exit.code'], code + '\n');
+    for (const fd of Object.values(files)) fs.closeSync(fd);
+    console.error(`cx: exit ${code}; last: ${path.join(dir, 'last.txt')}`);
+  }
+  process.exitCode = code;
+  if (process.stdout.isTTY) process.stdout.write(fs.readFileSync(path.join(dir, 'last.txt')));
+}
+
+main().catch(err => {
+  console.error(`cx: ${err.message}`);
+  process.exitCode = err.exitCode || 74;
+});
