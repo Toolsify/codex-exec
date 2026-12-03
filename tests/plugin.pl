@@ -173,6 +173,12 @@ for my $skill (sort keys %skill_phrases) {
             if $tools =~ /push/;
         die "$path allowed-tools must include Bash(git ls-remote *)\n"
             unless $tools =~ /(?:\A| )Bash\(git ls-remote \*\)(?= |\z)/;
+        die "$path allowed-tools must omit git remote wildcard patterns other than Bash(git remote get-url *)\n"
+            if $tools =~ /(?:\A| )Bash\(\s*git\s+remote(?=[\s:*])(?! get-url \*\))[^)]*\*[^)]*\)/;
+        die "$path allowed-tools must include Bash(git remote -v)\n"
+            unless $tools =~ /(?:\A| )Bash\(git remote -v\)(?= |\z)/;
+        die "$path allowed-tools must include Bash(git remote get-url *)\n"
+            unless $tools =~ /(?:\A| )Bash\(git remote get-url \*\)(?= |\z)/;
         die "$path must declare a space-separated tool list\n"
             unless $tools =~ /\A[A-Za-z]+(?:\([^()]+\))?(?: [A-Za-z]+(?:\([^()]+\))?)*\z/;
         die "$path must declare disable-model-invocation: true\n"

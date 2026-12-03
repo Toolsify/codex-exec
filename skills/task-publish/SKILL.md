@@ -1,7 +1,7 @@
 ---
 name: task-publish
 description: Request user approval to push one accepted commit to a specific Git branch and verify publication
-allowed-tools: Read Glob Grep Bash(git status *) Bash(git log *) Bash(git diff *) Bash(git show *) Bash(git rev-parse *) Bash(git ls-remote *) Bash(git remote *) Bash(git merge-base *) Bash(git cat-file *) Bash(git config --get *) Bash(git config --get-all *)
+allowed-tools: Read Glob Grep Bash(git status *) Bash(git log *) Bash(git diff *) Bash(git show *) Bash(git rev-parse *) Bash(git ls-remote *) Bash(git remote -v) Bash(git remote get-url *) Bash(git merge-base *) Bash(git cat-file *) Bash(git config --get *) Bash(git config --get-all *)
 disable-model-invocation: true
 ---
 
