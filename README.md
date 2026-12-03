@@ -24,6 +24,8 @@ bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 
 **已知边界。** 扫描按 `codex exec --help` 0.172.0 的已知选项消费参数值，未知选项视为无值，后续参数仍会参与同类判定。别名和隐藏选项以 `codex exec --yolo --help` 之类的解析探测为准，wrapper 只覆盖已知的一组，包括 `--yolo`。
 
+原生 `-p` / `--profile` 选中的 profile 可以设置 `sandbox_mode`。`cxe` 不读取 profile，因此默认文件含 `CX_SANDBOX=yolo` 时，`-- -p safe` 仍会追加优先于 profile 的 yolo 开关。要收紧沙箱，请用 `--sandbox ro` 或 `--sandbox ws`。
+
 **产物。** 默认目录为 `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`，可用 `CX_OUT_ROOT` 改根目录。每次保存 `task.md`、`cmd.txt`、`events.jsonl`、`last.txt`、`stderr.log`、`exit.code`。目录 0700，文件 0600，已有同名产物时退出。stderr 报告目录和退出码，仅在 stdout 是 TTY 时额外显示末条消息。wrapper 向 Codex 进程组转发 INT、TERM、HUP、QUIT，等待两秒后强制结束仍在运行的进程组。若 wrapper 自身收到 SIGKILL，需手动对仍在运行的组执行 `kill -- -<pgid>`。
 
 **安装。** `./install.sh --dry-run` 预览，`./install.sh` 创建 `~/.local/bin/cxe` 和 `~/.claude/commands/cxe.md` 两个软链。在 PATH 含 `~/.local/bin` 的 Claude Code 中手动输入 `/cxe 任务文字`，Codex 后台执行，Claude 审查改动。需精确保留 Claude 模板变量的任务请用 `--task-file`。[Claude Code 命令与调用控制](https://code.claude.com/docs/en/skills#control-who-invokes-a-skill)
