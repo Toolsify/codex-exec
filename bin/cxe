@@ -160,9 +160,16 @@ sub save_task {
         copy($source // \*STDIN, $task) or die "copy task: $!\n";
     }
     seek $task, 0, 0 or die "rewind task.md: $!\n";
-    my $size = -s $task;
-    defined $size or die "stat task.md: $!\n";
-    return $size;
+    # Scan in chunks so even a large whitespace-only task uses bounded memory.
+    my $has_content = 0;
+    until ($has_content) {
+        my $length = read $task, my $chunk, 8192;
+        defined $length or die "read task.md: $!\n";
+        last if $length == 0;
+        $has_content = $chunk =~ /[^ \t\r\n]/;
+    }
+    seek $task, 0, 0 or die "rewind task.md: $!\n";
+    return $has_content;
 }
 
 sub run_child {
@@ -278,7 +285,7 @@ sub main {
     umask $mask;
     my $code = 74;
     my $ok = eval {
-        my $size;
+        my $has_content;
         {
             my $cancel = sub {
                 $record_signal->(@_);
@@ -289,9 +296,9 @@ sub main {
             die "interrupted by SIG$pending_signal\n" if $pending_signal;
             print {$files->{'cmd.txt'}} $listing or die "write cmd.txt: $!\n";
             close $files->{'cmd.txt'} or die "close cmd.txt: $!\n";
-            $size = save_task($files->{'task.md'}, $words, $source);
+            $has_content = save_task($files->{'task.md'}, $words, $source);
         }
-        if ($size) {
+        if ($has_content) {
             $code = run_child(\@cmd, $cwd, $files, \$pending_signal);
         } else {
             warn "cxe: empty prompt\n";

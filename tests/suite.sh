@@ -241,6 +241,31 @@ grep -Fq 'open task file missing task' "$stderr" && test ! -e "$out" || fail 'mi
 test "$(wc -l < "$fake/calls")" = "$before" || fail 'invalid input started codex'
 pass 'empty prompts and a missing task file fail with 64 without starting codex'
 
+before=$(wc -l < "$fake/calls")
+printf '   \n\t' > 'blank task'
+new_run
+status_is 64 run "$(cat 'blank task')"
+grep -Fq 'cxe: empty prompt' "$stderr" || fail 'missing whitespace-only prompt diagnostic'
+test "$(cat "$out/exit.code")" = 64 && cmp 'blank task' "$out/task.md" ||
+    fail 'whitespace-only prompt did not leave the usual empty-prompt artifacts'
+new_run
+printf '\r\n\t ' > 'blank task'
+status_is 64 run --task-file 'blank task'
+new_run
+status_is 64 run < 'blank task'
+test "$(wc -l < "$fake/calls")" = "$before" || fail 'whitespace-only prompts started codex'
+pass 'ASCII whitespace-only prompts are empty for all three input sources'
+
+new_run
+run ' a '
+printf %s ' a ' > "$expected"
+cmp "$expected" "$fake/stdin" && cmp "$expected" "$out/task.md" || fail 'surrounding whitespace changed'
+new_run
+/usr/bin/perl -e 'print " " x 8192, "\v", " \r\n"' > "$expected"
+run < "$expected"
+cmp "$expected" "$fake/stdin" && cmp "$expected" "$out/task.md" || fail 'nonempty prompt after a whitespace prefix changed'
+pass 'nonempty prompts keep their surrounding whitespace byte for byte'
+
 new_run
 mkdir "$out"
 chmod 1700 "$out"

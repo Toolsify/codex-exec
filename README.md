@@ -15,7 +15,7 @@ bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 | `--tier T` · `--fast` | 原样传 `-c service_tier=T`，包括 `default`。`--fast` 取 `fast` |
 | `--sandbox yolo\|ws\|ro` | 分别传 `--dangerously-bypass-approvals-and-sandbox`、`-s workspace-write`、`-s read-only` |
 | `-C, --cd DIR` · `--out-dir D` | 前者设置子进程工作目录并传 `-C`，后者指定产物目录 |
-| `--task-file F` · 位置文字 · stdin | 三选一。位置参数以一个空格连接，文件和 stdin 保留全部字节。空正文退出 64 |
+| `--task-file F` · 位置文字 · stdin | 三选一。位置参数以一个空格连接，文件和 stdin 保留全部字节。空正文或仅含空格、Tab、CR、LF 的正文退出 64 |
 | `-- 原生参数…` · `--dry-run` · `-h, --help` | 原生参数保序放在最终的 `-` 前。dry-run 逐行打印 argv，help 显示用法 |
 
 **默认值。** 优先级为命令行 / 原生同类互斥（退出 64）→ 原生 → 环境变量 → 默认文件 → 不传。这是用户于 2026-12-03 对原任务说明 §4 的有意修订。原生参数覆盖环境或文件值时，每类在 stderr 提示一行。
