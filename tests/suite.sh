@@ -359,6 +359,53 @@ if grep -Fq 'fake answer' "$stdout" "$stderr"; then fail 'non-TTY leaked last me
 ' "$out"
 pass 'all six private artifacts, exit status 23 and non-TTY summary'
 
+failure_tail_is() {
+    tail_label=$1
+    shift
+    printf 'cxe: exit 3; last: %s/last.txt\ncxe: stderr tail:%s\n' "$out" "$tail_label" > "$expected"
+    printf '%s\n' "$@" >> "$expected"
+    sed -n '/^cxe: exit /,$p' "$stderr" | cmp "$expected" - || fail 'unexpected failure stderr tail'
+}
+
+new_run
+diagnostic=$(printf 'first\nsecond\nlast')
+(FAKE_EXIT=3 FAKE_STDERR="$diagnostic" status_is 3 run task)
+failure_tail_is '' first second last
+printf %s "$diagnostic" > "$expected"
+cmp "$expected" "$out/stderr.log" || fail 'displayed tail modified stderr.log'
+test ! -s "$stdout" || fail 'failure stderr tail leaked to stdout'
+pass 'a failed run reports Codex stderr after its exit summary'
+
+new_run
+diagnostic=$(/usr/bin/perl -e 'print "line $_\n" for 1..12')
+(FAKE_EXIT=3 FAKE_STDERR="$diagnostic" status_is 3 run task)
+failure_tail_is ' (truncated)' 'line 3' 'line 4' 'line 5' 'line 6' 'line 7' 'line 8' 'line 9' 'line 10' 'line 11' 'line 12'
+new_run
+diagnostic=$(/usr/bin/perl -e 'print "discard this prefix\n", "x" x 4096, "end"')
+(FAKE_EXIT=3 FAKE_STDERR="$diagnostic" status_is 3 run task)
+failure_tail_is ' (truncated)' "$(/usr/bin/perl -e 'print "x" x 2044, "end"')"
+pass 'failure stderr is capped at the last 10 lines and 2048 bytes and marked as truncated'
+
+new_run
+diagnostic=$(printf 'color\033[31m\r\377\302\233\342\200\256\t中文\nlast')
+(FAKE_EXIT=3 FAKE_STDERR="$diagnostic" status_is 3 run task)
+failure_tail_is '' "$(printf 'color?[31m????\t中文')" last
+if grep -Fq "$(printf '\033')" "$stderr"; then fail 'failure stderr emitted an escape byte'; fi
+printf %s "$diagnostic" > "$expected"
+cmp "$expected" "$out/stderr.log" || fail 'sanitization modified stderr.log'
+pass 'failure stderr replaces controls and invalid UTF-8 and preserves printable text'
+
+new_run
+(FAKE_STDERR='successful diagnostic' run task)
+printf 'cxe: out-dir: %s\ncxe: exit 0; last: %s/last.txt\n' "$out" "$out" > "$expected"
+cmp "$expected" "$stderr" || fail 'successful run printed a stderr tail'
+new_run
+(FAKE_EXIT=3 FAKE_STDERR= status_is 3 run task)
+printf 'cxe: out-dir: %s\ncxe: exit 3; last: %s/last.txt\ncxe: see %s/events.jsonl for details\n' \
+    "$out" "$out" "$out" > "$expected"
+cmp "$expected" "$stderr" || fail 'empty failure stderr should point only to events.jsonl after the summary'
+pass 'successful runs suppress the tail and empty failure logs point to events.jsonl'
+
 new_run
 (umask 022; FAKE_REPLACE_LAST=1 run task)
 test "$(cat "$fake/umask")" = 022 || fail 'codex did not inherit the caller umask'
@@ -437,6 +484,8 @@ for sig in TERM INT HUP QUIT; do
     (FAKE_WAIT=$wait_mode signal_test child "$sig" "$code") || fail "signal $sig"
     test "$(cat "$fake/signal")" = "$sig" || fail "fake codex did not receive $sig"
     test "$(cat "$out/exit.code")" = "$code" || fail "exit.code after $sig"
+    grep -Fxq 'cxe: stderr tail:' "$stderr" && grep -Fxq 'fake diagnostic' "$stderr" ||
+        fail "missing stderr tail after $sig"
     if test "$sig" = HUP; then
         pass 'SIGHUP terminates codex and its grandchild with exit.code 129'
     else
@@ -453,6 +502,7 @@ done
 new_run
 (FAKE_WAIT=stubborn signal_test child TERM 137) || fail 'stubborn process group'
 test "$(cat "$out/exit.code")" = 137 || fail 'exit.code after escalating to KILL'
+grep -Fxq 'cxe: stderr tail:' "$stderr" && grep -Fxq 'fake diagnostic' "$stderr" || fail 'missing stderr tail after KILL'
 pass 'a stubborn codex and grandchild are killed together after two seconds with exit.code 137'
 
 new_run

@@ -2,7 +2,8 @@
 use strict;
 use warnings;
 use Cwd qw(abs_path);
-use Fcntl qw(:DEFAULT :mode);
+use Encode qw(decode encode);
+use Fcntl qw(:DEFAULT :mode SEEK_SET);
 use File::Basename qw(dirname);
 use File::Copy qw(copy);
 use File::Path qw(make_path);
@@ -13,6 +14,8 @@ use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 use constant POLL_INTERVAL => 0.01;
 use constant KILL_GRACE => 2;
+use constant STDERR_TAIL_BYTES => 2048;
+use constant STDERR_TAIL_LINES => 10;
 
 # Preserve nohup and other inherited ignores. TERM always cancels a run.
 my @cancel_signals =
@@ -178,6 +181,33 @@ sub reserve_outputs {
         }
     }
     return \%files;
+}
+
+sub read_stderr_tail {
+    my ($path) = @_;
+    # Keep our read offset independent of any descendant still holding stderr.
+    sysopen my $log, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK or return;
+    return unless -f $log;
+    my $size = -s $log or return;
+    my $length = $size > STDERR_TAIL_BYTES ? STDERR_TAIL_BYTES : $size;
+    defined sysseek($log, $size - $length, SEEK_SET) or return;
+    return unless sysread($log, my $tail, $length);
+    my $truncated = $size > $length;
+    unless ($tail =~ /\n\z/) {
+        if (length($tail) == STDERR_TAIL_BYTES) {
+            substr($tail, 0, 1, '');
+            $truncated = 1;
+        }
+        $tail .= "\n";
+    }
+    my @lines = $tail =~ /[^\n]*\n/g;
+    if (@lines > STDERR_TAIL_LINES) {
+        splice @lines, 0, @lines - STDERR_TAIL_LINES;
+        $truncated = 1;
+    }
+    my $text = decode('UTF-8', join('', @lines), sub { '?' });
+    $text =~ s/[^\pL\pM\pN\pP\pS\p{Zs}\t\n]/?/g;
+    return (encode('UTF-8', $text), $truncated);
 }
 
 sub save_task {
@@ -483,6 +513,15 @@ sub main {
     print {$files->{'exit.code'}} "$code\n" or die "write exit.code: $!\n";
     close $files->{'exit.code'} or die "close exit.code: $!\n";
     print STDERR "cxe: exit $code; last: $dir/last.txt\n";
+    if ($code != 0) {
+        my ($tail, $truncated) = read_stderr_tail("$dir/stderr.log");
+        if (defined $tail) {
+            my $label = $truncated ? ' (truncated)' : '';
+            print STDERR "cxe: stderr tail:$label\n$tail";
+        } else {
+            print STDERR "cxe: see $dir/events.jsonl for details\n";
+        }
+    }
     if (-t STDOUT && $secured) { copy($last, \*STDOUT) or die "print last.txt: $!\n" }
     return $code;
 }

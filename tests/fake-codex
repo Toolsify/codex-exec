@@ -41,7 +41,7 @@ for (my $i = 0; $i < @ARGV - 1; $i++) {
     }
 }
 print qq({"type":"fake"}\n);
-print STDERR "fake diagnostic\n";
+print STDERR ($ENV{FAKE_STDERR} // "fake diagnostic\n");
 if ($ENV{FAKE_WAIT}) {
     my $mode = $ENV{FAKE_WAIT};
     my $stubborn = $mode eq 'stubborn' || $mode eq 'stubborn-grandchild';
