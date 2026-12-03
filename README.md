@@ -18,9 +18,11 @@ bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 | `--task-file F` · 位置文字 · stdin | 三选一。位置参数以一个空格连接，文件和 stdin 保留全部字节。空正文退出 64 |
 | `-- 原生参数…` · `--dry-run` · `-h, --help` | 原生参数保序放在最终的 `-` 前。dry-run 逐行打印 argv，help 显示用法 |
 
-**默认值。** 优先级为命令行 / 原生同类互斥（退出 64）→ 原生 → 环境变量 → 默认文件 → 不传。这是用户于 2026-12-03 对原任务说明 §4 的有意修订。原生参数覆盖环境或文件值时，每类在 stderr 提示一行。扫描按 `codex exec --help` 0.172.0 的已知选项消费参数值，未知选项视为无值，后续 token 仍会参与同类判定。
+**默认值。** 优先级为命令行 / 原生同类互斥（退出 64）→ 原生 → 环境变量 → 默认文件 → 不传。这是用户于 2026-12-03 对原任务说明 §4 的有意修订。原生参数覆盖环境或文件值时，每类在 stderr 提示一行。
 
 文件路径为 `${CX_CONFIG:-$HOME/.config/cx/defaults.env}`，只读字面量 `KEY=VALUE`，支持 `CX_MODEL`、`CX_EFFORT`、`CX_TIER`、`CX_SANDBOX`、`CX_OUT_ROOT`。可复制 `defaults.env.example` 启用个人预设，其中沙箱为 yolo。空环境变量屏蔽文件中的同名值，例如 `CX_SANDBOX= cxe '任务'` 临时关闭文件里的默认 yolo，把沙箱选择交给 Codex。要显式收紧沙箱，请用 `--sandbox ro` 或 `--sandbox ws`，因为 `-c sandbox_mode=…` 只会作为配置覆盖传给 Codex。
+
+**已知边界。** 扫描按 `codex exec --help` 0.172.0 的已知选项消费参数值，未知选项视为无值，后续参数仍会参与同类判定。别名和隐藏选项以 `codex exec --yolo --help` 之类的解析探测为准，wrapper 只覆盖已知的一组，包括 `--yolo`。
 
 **产物。** 默认目录为 `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`，可用 `CX_OUT_ROOT` 改根目录。每次保存 `task.md`、`cmd.txt`、`events.jsonl`、`last.txt`、`stderr.log`、`exit.code`。目录 0700，文件 0600，已有同名产物时退出。stderr 报告目录和退出码，仅在 stdout 是 TTY 时额外显示末条消息。wrapper 向 Codex 进程组转发 INT、TERM、HUP、QUIT，等待两秒后强制结束仍在运行的进程组。若 wrapper 自身收到 SIGKILL，需手动对仍在运行的组执行 `kill -- -<pgid>`。
 

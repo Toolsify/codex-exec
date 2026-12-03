@@ -98,6 +98,7 @@ sub native_overrides {
         '-s' => 'sandbox', '--sandbox' => 'sandbox',
         '--dangerously-bypass-approvals-and-sandbox' => 'sandbox',
         '--approve-for-me' => 'sandbox', '--full-auto' => 'sandbox',
+        '--yolo' => 'sandbox', # Hidden alias, absent from codex exec --help.
     );
     my %config_category = (
         model => 'model', model_reasoning_effort => 'effort', service_tier => 'tier',

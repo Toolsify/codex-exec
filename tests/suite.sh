@@ -64,11 +64,11 @@ cat > "$HOME/.config/cx/defaults.env" <<'CONFIG'
 CX_MODEL=file-model
 CX_EFFORT=file-effort
 CX_TIER=file-tier
-CX_SANDBOX=ws
+CX_SANDBOX=yolo
 CONFIG
 new_run
 run task
-args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier -s workspace-write
+args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier --dangerously-bypass-approvals-and-sandbox
 pass 'default file is discovered by its documented path'
 
 new_run
@@ -111,12 +111,15 @@ conflict_is --fast '-c service_tier' --fast task -- -c service_tier=native
 conflict_is '--sandbox ro' --sandbox --sandbox ro task -- --sandbox=read-only
 conflict_is '--sandbox ro' --dangerously-bypass-approvals-and-sandbox \
     --dry-run --sandbox ro t -- --dangerously-bypass-approvals-and-sandbox
+conflict_is '--sandbox ro' --yolo --dry-run --sandbox ro t -- --yolo
 pass 'same-category CLI and native settings fail before argv or artifacts, even on dry-run'
 
-for native in --dangerously-bypass-approvals-and-sandbox --approve-for-me --full-auto; do
+for native in --dangerously-bypass-approvals-and-sandbox --approve-for-me --full-auto --yolo; do
     new_run
     run task -- "$native"
     args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier "$native"
+    printf 'cxe: native %s present; ignoring CX_SANDBOX from defaults file\n' "$native" > "$expected"
+    sed -n '/^cxe: native /p' "$stderr" | cmp "$expected" - || fail "wrong override notice for $native"
 done
 new_run
 run --sandbox ro task -- --dangerously-bypass-hook-trust
@@ -146,6 +149,14 @@ new_run
 (CX_SANDBOX= run task)
 args_are
 pass 'empty CX_SANDBOX masks the file default'
+
+new_run
+(CX_SANDBOX=yolo run --dry-run task -- --yolo)
+printf '%s\n' codex exec --json -o "$out/last.txt" --yolo - > "$expected"
+cmp "$expected" "$stdout" || fail 'native --yolo duplicated the environment sandbox setting'
+printf '%s\n' 'cxe: native --yolo present; ignoring CX_SANDBOX from environment' > "$expected"
+cmp "$expected" "$stderr" || fail 'expected one environment override notice for --yolo'
+pass 'native --yolo suppresses an environment sandbox setting once'
 
 new_run
 run -m keep --sandbox ro task -- --add-dir -mx -C -syolo -i -mn -p -sn -o fake-output \
