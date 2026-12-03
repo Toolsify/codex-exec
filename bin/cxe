@@ -152,15 +152,16 @@ sub reserve_outputs {
 }
 
 sub save_task {
-    my ($task, $words, $file) = @_;
+    my ($task, $words, $source) = @_;
     if (@$words) {
         print {$task} join(' ', @$words) or die "write task.md: $!\n";
     } else {
-        my $source;
-        if (defined $file) { open $source, '<:raw', $file or die "open $file: $!\n" }
         copy($source // \*STDIN, $task) or die "copy task: $!\n";
     }
     seek $task, 0, 0 or die "rewind task.md: $!\n";
+    my $size = -s $task;
+    defined $size or die "stat task.md: $!\n";
+    return $size;
 }
 
 sub run_child {
@@ -263,6 +264,10 @@ sub main {
     if ($opt->{dry}) { print $listing; return 0 }
     usage_error("working directory must be a directory: $cwd") unless -d $cwd;
 
+    my $source;
+    if (defined $opt->{file}) {
+        open $source, '<:raw', $opt->{file} or usage_error("open task file $opt->{file}: $!");
+    }
     # Keep a non-throwing handler in scope while reserving and finalizing artifacts.
     my $pending_signal;
     my $record_signal = sub { $pending_signal //= $_[0] };
@@ -272,6 +277,7 @@ sub main {
     umask $mask;
     my $code = 74;
     my $ok = eval {
+        my $size;
         {
             my $cancel = sub {
                 $record_signal->(@_);
@@ -282,9 +288,14 @@ sub main {
             die "interrupted by SIG$pending_signal\n" if $pending_signal;
             print {$files->{'cmd.txt'}} $listing or die "write cmd.txt: $!\n";
             close $files->{'cmd.txt'} or die "close cmd.txt: $!\n";
-            save_task($files->{'task.md'}, $words, $opt->{file});
+            $size = save_task($files->{'task.md'}, $words, $source);
         }
-        $code = run_child(\@cmd, $cwd, $files, \$pending_signal);
+        if ($size) {
+            $code = run_child(\@cmd, $cwd, $files, \$pending_signal);
+        } else {
+            warn "cxe: empty prompt\n";
+            $code = 64;
+        }
         1;
     };
     if (!$ok) {

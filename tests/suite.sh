@@ -213,6 +213,23 @@ run < 'task input'
 cmp 'task input' "$fake/stdin" && cmp 'task input' "$out/task.md" || fail 'stdin bytes changed'
 pass 'stdin and file inputs preserve bytes, and -C sets the child cwd'
 
+before=$(wc -l < "$fake/calls")
+new_run
+status_is 64 run ''
+grep -Fq 'cxe: empty prompt' "$stderr" || fail 'missing empty positional prompt diagnostic'
+new_run
+status_is 64 run </dev/null
+grep -Fq 'cxe: empty prompt' "$stderr" || fail 'missing empty stdin diagnostic'
+new_run
+: > 'empty task'
+status_is 64 run --task-file 'empty task'
+grep -Fq 'cxe: empty prompt' "$stderr" || fail 'missing empty task file diagnostic'
+new_run
+status_is 64 run --task-file 'missing task'
+grep -Fq 'open task file missing task' "$stderr" && test ! -e "$out" || fail 'missing task file created artifacts'
+test "$(wc -l < "$fake/calls")" = "$before" || fail 'invalid input started codex'
+pass 'empty prompts and a missing task file fail with 64 without starting codex'
+
 new_run
 mkdir "$out"
 chmod 1700 "$out"
