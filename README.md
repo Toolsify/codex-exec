@@ -30,7 +30,7 @@ bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 
 ## 已验证 / 未验证
 
-**[已验证]** `sh tests/run.sh` 使用假 Codex 验证参数、stdin、产物、TTY、zsh alias 和进程组退出。macOS 沙箱金丝雀验证了外部路径的写入会被拒绝。安装器通过 dry-run 检查。
+**[已验证]** `sh tests/run.sh` 使用假 Codex 验证参数、stdin、产物、TTY 和进程组退出。zsh 用例实际展开 `alias cx=codex`，验证 `cx` 直达假 Codex，`cxe` 仍通过包装器执行 dry-run 和普通调用。macOS 沙箱金丝雀验证了外部路径的写入会被拒绝。安装器通过 dry-run 检查。
 
 上一轮使用本机 `codex-cli 0.172.0` 和只读沙箱进行了以下探测。本轮只有本地假 Codex 测试和 CLI 帮助检查。
 

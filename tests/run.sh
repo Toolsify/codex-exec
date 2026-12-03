@@ -81,13 +81,14 @@ if command -v zsh >/dev/null; then
     calls=$HOME/fake/calls
     before=$(wc -l < "$calls")
     PATH="$tests/../bin:$PATH" CX_OUT_ROOT="$HOME/alias-dry" \
-        zsh -fc 'alias cx=codex; cxe --dry-run t' >"$HOME/alias.argv"
+        zsh -fc 'alias cx=codex; eval "cxe --dry-run t"' >"$HOME/alias.argv"
     if ! grep -Fxq codex "$HOME/alias.argv" || ! grep -Fxq exec "$HOME/alias.argv" ||
        test "$(wc -l < "$calls")" != "$before" || test -e "$HOME/alias-dry"; then
         echo 'cxe dry-run under zsh did not stay in the wrapper.' >&2
         exit 1
     fi
-    PATH="$tests/../bin:$PATH" zsh -fc 'alias cx=codex; cxe --out-dir "$1" t' zsh "$HOME/alias-live"
+    PATH="$tests/../bin:$PATH" \
+        zsh -fc 'alias cx=codex; eval "cxe --out-dir \"\$1\" t"' zsh "$HOME/alias-live"
     printf 'exec\0' >"$HOME/alias.expected"
     if ! dd if="$HOME/fake/argv" bs=5 count=1 2>/dev/null | cmp -s "$HOME/alias.expected" - ||
        test "$(wc -l < "$calls")" -ne "$((before + 1))"; then
@@ -95,6 +96,18 @@ if command -v zsh >/dev/null; then
         exit 1
     fi
     echo 'ok - zsh alias cx=codex leaves cxe dry-run and fake exec intact'
+
+    # eval parses the command after the alias is defined, including this control.
+    printf 'alias-probe\0' >"$HOME/alias.expected"
+    if ! PATH="$tests/../bin:$PATH" zsh -fc 'alias cx=codex; eval "cx alias-probe"' \
+        >"$HOME/alias.control" 2>&1 ||
+       ! cmp -s "$HOME/alias.expected" "$HOME/fake/argv" ||
+       test "$(wc -l < "$calls")" -ne "$((before + 2))"; then
+        cat "$HOME/alias.control" >&2
+        echo 'zsh alias control did not send cx directly to the fake codex.' >&2
+        exit 1
+    fi
+    echo 'ok - zsh alias control sends cx directly to fake codex'
 else
     echo 'ok - zsh alias check # SKIP zsh is unavailable'
 fi
