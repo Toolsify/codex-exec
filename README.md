@@ -89,7 +89,9 @@ The run directory uses mode `0700` and the files use `0600`. An existing artifac
 
 ## Signals & exit codes
 
-`cxe` always handles TERM. It also handles HUP, INT and QUIT unless it inherited the signal as ignored, as with HUP under `nohup`. The wrapper forwards each signal type at most once to the Codex process group. If Codex is still running two seconds after the first cancellation, the wrapper sends KILL to the group. After a canceled leader finishes, the wrapper kills any remaining group members before finalizing artifacts. Late cancellation signals leave the selected exit code intact during finalization.
+`cxe` always handles TERM. It also handles HUP, INT and QUIT unless it inherited the signal as ignored, as with HUP under `nohup`. The wrapper forwards each signal type at most once to the Codex process group. If Codex is still running two seconds after the first cancellation, the wrapper sends KILL to the group. After the canceled Codex process exits, the wrapper kills any remaining group members before finalizing artifacts. Late cancellation signals leave the selected exit code intact during finalization.
+
+A guardian leads the Codex process group, so the group ID is the guardian's PID. The guardian blocks on a pipe while Codex runs. If the wrapper dies before signaling completion, including from SIGKILL or an out-of-memory kill, the kernel closes the pipe and the guardian sends TERM to the group. Two seconds later it sends KILL to the group, including itself. `exit.code` is empty or absent if the wrapper is killed before recording a status. When Codex finishes without cancellation, background group members can continue running. The guardian cannot run cleanup if it is itself killed with SIGKILL, including by `kill -9 -<pgid>`.
 
 When several types are pending together, the kernel reports a set with no arrival order. `cxe` processes that set in HUP, INT, QUIT, TERM order.
 
@@ -104,7 +106,7 @@ When several types are pending together, the kernel reports a set with no arriva
 
 ## Known boundaries
 
-- SIGKILL sent to the wrapper itself bypasses its cleanup. If its Codex process group is still running, use `kill -- -<pgid>` with the verified group ID.
+- Killing the guardian itself or sending SIGKILL to the whole process group prevents guardian cleanup. Descendants that leave the group, for example by calling `setsid`, are outside the group's cleanup.
 - A cancellation during process startup can terminate the wrapper before it creates a run directory.
 - A native `-p` or `--profile` can select a profile containing `sandbox_mode`. The wrapper leaves profiles to Codex. If you enable `CX_SANDBOX=yolo` in your defaults, `-- -p safe` still leaves that wrapper option in effect. The wrapper translates `--sandbox ro` and `--sandbox ws` into `-s read-only` and `-s workspace-write`.
 - Conflict detection recognizes the value-taking options from Codex CLI 0.172.0 and a known set of aliases and hidden options, including `--yolo`. An unknown option is treated as taking no value, so the next argument still participates in conflict detection.
@@ -118,27 +120,39 @@ Run the suite from the checkout.
 sh tests/run.sh
 ```
 
-The suite puts an executable copy of `tests/fake-codex` named `codex` first on PATH and uses a temporary HOME. The short storm test covers zero-gap TERM and mixed-signal floods, individual signals at random delays after artifact creation starts, and TERM flooding from process creation. For the last case, the test starts the wrapper with TERM ignored until `cxe` takes over the signal.
+The suite puts an executable copy of `tests/fake-codex` named `codex` first on PATH and uses a temporary HOME. The short storm test covers zero-gap TERM and mixed-signal floods, individual signals at random delays after artifact creation starts, and TERM flooding from process creation. For the last case, the test starts the wrapper with TERM ignored until `cxe` takes over the signal. The suite also sends SIGKILL to the wrapper at random delays during startup and after artifact creation starts, then checks for surviving processes.
 
-Increase the number of storm rounds for a longer stress run.
+Set `CXE_STORM_ROUNDS` to increase the rounds for the cancellation storm and the `kill9` startup storm.
 
 ```sh
 CXE_STORM_ROUNDS=20000 sh tests/run.sh
 ```
 
+To run only the `kill9` mode, pass the wrapper path and number of rounds.
+
+```sh
+/usr/bin/perl tests/storm.pl bin/cxe 100 kill9
+```
+
+Use `kill9-started` to start the random delay at artifact creation, or `kill9-ready` to send SIGKILL after the fake CLI and its grandchild are ready.
+
 ## Verification status
 
-**Verified with fake Codex.** Argument handling, defaults and conflicts, prompt bytes, artifact permissions, exit codes, terminal output, and process-group cancellation. The suite exercises the installer with a temporary HOME and checks plugin manifests, command text, and executable file modes. On macOS, a canary checks that the test sandbox denies writes outside that HOME.
+**Verified with fake Codex.** Argument handling, defaults and conflicts, prompt bytes, artifact permissions, exit codes, terminal output, process-group cancellation, and guardian cleanup after SIGKILL. The suite exercises the installer with a temporary HOME and checks plugin manifests, command text, and executable file modes. On macOS, a canary checks that the test sandbox denies writes outside that HOME.
 
 The offline `claude plugin validate` check passed on a temporary copy. It reported the omitted version and missing catalog icon as warnings.
 
-| Tier | Codex CLI 0.172.0 client check | Service acceptance |
-| --- | --- | --- |
-| `fast` | Unverified. A filesystem restriction prevented CLI initialization. | Unverified. |
-| `default` | The client recorded `default` in its thread settings. | Unverified. The unauthenticated request returned HTTP 401. |
-| `ultrafast` | The client recorded `ultrafast` in its thread settings. | Unverified. The unauthenticated request returned HTTP 401. |
+The terminal install linked `cxe` to the checkout. `command -v cxe` found it and `cxe --dry-run` worked. Claude Code installed and enabled `cxe@codex-exec`. The Claude Code plugin cache preserved the executable mode of `bin/cxe`.
 
-**Unverified with the real clients.** Whether `default` overrides a global `fast` setting, the real `/cxe:cxe` interaction, whether the plugin loader preserves executable bits, and whether the plugin's `bin/` directory appears on PATH in both regular and background Bash calls.
+Tier probes used Codex CLI 0.172.0 with `gpt-6.2-sol`.
+
+| Tier | Service acceptance |
+| --- | --- |
+| `fast` | Accepted. |
+| `default` | Accepted. |
+| `ultrafast` | Accepted by the request path. The client omitted the tier for `gpt-6.2-sol`. |
+
+**Unverified with the real clients.** Whether `default` overrides a global `fast` setting, the real `/cxe:cxe` interaction, and whether the plugin's `bin/` directory appears on PATH in both regular and background Bash calls.
 
 ## License
 

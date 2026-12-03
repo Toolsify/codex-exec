@@ -89,7 +89,9 @@ printf '%s\n' '审查重试逻辑' | cxe --sandbox ro
 
 ## 信号与退出码
 
-`cxe` 始终接管 TERM。它也接管 HUP、INT 和 QUIT，但会保留继承的忽略设置，例如 `nohup` 忽略的 HUP。包装器向 Codex 进程组转发每类信号至多一次。首次取消两秒后，若 Codex 仍在运行，包装器向进程组发送 KILL。取消后组长一结束，包装器会在收尾前杀掉该组内仍存活的进程。收尾阶段到达的取消信号不会改变已确定的退出码。
+`cxe` 始终接管 TERM。它也接管 HUP、INT 和 QUIT，但会保留继承的忽略设置，例如 `nohup` 忽略的 HUP。包装器向 Codex 进程组转发每类信号至多一次。首次取消两秒后，若 Codex 仍在运行，包装器向进程组发送 KILL。取消后，Codex 进程一退出，包装器就会在收尾前杀掉该组内仍存活的进程。收尾阶段到达的取消信号不会改变已确定的退出码。
+
+守护进程是 Codex 进程组的组长，因此组 ID 就是守护进程的 PID。Codex 运行时，守护进程阻塞在管道上。如果包装器在发出完成标记前死亡，包括被 SIGKILL 或因内存不足而被杀，内核会关闭管道，守护进程随即向进程组发送 TERM。两秒后，它向整个组发送 KILL，包括自身。若包装器在记录退出状态前被杀，`exit.code` 为空或不存在。Codex 未经取消即结束时，组内后台进程可以继续运行。如果守护进程本身被 SIGKILL（包括对整组执行 `kill -9 -<pgid>`），守护清理便无法运行。
 
 多个类型同时挂起时，内核只报告信号集合，不提供到达顺序。`cxe` 按 HUP、INT、QUIT、TERM 的顺序处理该集合。
 
@@ -104,7 +106,7 @@ printf '%s\n' '审查重试逻辑' | cxe --sandbox ro
 
 ## 已知边界
 
-- 发给包装器自身的 SIGKILL 会绕过收尾。如果对应的 Codex 进程组仍在运行，请核实组 ID 后执行 `kill -- -<pgid>`。
+- 杀掉守护进程自身或向整个进程组发送 SIGKILL 会使守护清理失效。离开进程组的后代不在组清理范围内，例如调用 `setsid` 的后代。
 - 启动阶段的取消信号可能在包装器创建运行目录之前就结束进程。
 - 原生 `-p` 或 `--profile` 可以选用包含 `sandbox_mode` 的 profile。包装器交由 Codex 读取 profile。若默认文件启用了 `CX_SANDBOX=yolo`，`-- -p safe` 下该包装器选项仍然生效。包装器将 `--sandbox ro` 和 `--sandbox ws` 分别转换为 `-s read-only` 和 `-s workspace-write`。
 - 冲突检测识别 Codex CLI 0.172.0 中的带值选项，以及包括 `--yolo` 在内的一组已知别名和隐藏选项。未知选项视为无值，其后的参数仍会参与冲突检测。
@@ -118,27 +120,39 @@ printf '%s\n' '审查重试逻辑' | cxe --sandbox ro
 sh tests/run.sh
 ```
 
-测试使用临时 HOME，把 `tests/fake-codex` 复制为名为 `codex` 的可执行文件并置于 PATH 首位。短时风暴测试覆盖零间隔 TERM、零间隔混合信号、开始创建产物后的随机延迟单信号，以及从进程创建起持续投递 TERM。最后一种情形下，测试以继承的 TERM 忽略设置启动包装器，直到 `cxe` 接管该信号。
+测试使用临时 HOME，把 `tests/fake-codex` 复制为名为 `codex` 的可执行文件并置于 PATH 首位。短时风暴测试覆盖零间隔 TERM、零间隔混合信号、开始创建产物后的随机延迟单信号，以及从进程创建起持续投递 TERM。最后一种情形下，测试以继承的 TERM 忽略设置启动包装器，直到 `cxe` 接管该信号。测试套件还在包装器启动阶段及开始创建产物后随机延时，向包装器发送 SIGKILL，随后检查是否有残留进程。
 
-增大风暴轮数可进行长时压测。
+设置 `CXE_STORM_ROUNDS` 可增加取消信号风暴和 `kill9` 启动风暴的轮数。
 
 ```sh
 CXE_STORM_ROUNDS=20000 sh tests/run.sh
 ```
 
+若只运行 `kill9` 模式，请传入包装器路径和轮数。
+
+```sh
+/usr/bin/perl tests/storm.pl bin/cxe 100 kill9
+```
+
+`kill9-started` 从创建产物时开始随机延时。`kill9-ready` 在假 CLI 及其孙进程就绪后发送 SIGKILL。
+
 ## 验证状态
 
-**已用假 Codex 验证。** 参数处理、默认值与冲突、正文原始字节、产物权限、退出码、终端输出和进程组取消。套件使用临时 HOME 测试安装器，并检查插件清单、命令文本和可执行文件模式。在 macOS 上，金丝雀测试确认测试沙箱会拒绝向临时 HOME 之外写入。
+**已用假 Codex 验证。** 参数处理、默认值与冲突、正文原始字节、产物权限、退出码、终端输出、进程组取消，以及 SIGKILL 后的守护清理。套件使用临时 HOME 测试安装器，并检查插件清单、命令文本和可执行文件模式。在 macOS 上，金丝雀测试确认测试沙箱会拒绝向临时 HOME 之外写入。
 
 离线 `claude plugin validate` 检查在临时副本上通过，并对省略版本和缺少目录图标给出提示。
 
-| Tier | Codex CLI 0.172.0 客户端检查 | 服务端接受情况 |
-| --- | --- | --- |
-| `fast` | 未验证。文件系统限制阻止了 CLI 初始化。 | 未验证。 |
-| `default` | 客户端在会话设置中记录了 `default`。 | 未验证。未认证的请求返回 HTTP 401。 |
-| `ultrafast` | 客户端在会话设置中记录了 `ultrafast`。 | 未验证。未认证的请求返回 HTTP 401。 |
+终端安装将 `cxe` 链接到检出的仓库。`command -v cxe` 可以找到它，`cxe --dry-run` 正常运行。Claude Code 已安装并启用 `cxe@codex-exec`，其插件缓存保留了 `bin/cxe` 的可执行位。
 
-**未用真实客户端验证。** `default` 能否覆盖全局 `fast` 设置、`/cxe:cxe` 的真实交互、插件加载器是否保留可执行位，以及插件的 `bin/` 目录是否在普通和后台 Bash 调用的 PATH 中。
+Tier 探测使用 Codex CLI 0.172.0 和 `gpt-6.2-sol`。
+
+| Tier | 服务端接受情况 |
+| --- | --- |
+| `fast` | 已接受。 |
+| `default` | 已接受。 |
+| `ultrafast` | 请求流程接受。客户端为 `gpt-6.2-sol` 省略了该 tier。 |
+
+**未用真实客户端验证。** `default` 能否覆盖全局 `fast` 设置、`/cxe:cxe` 的真实交互，以及插件的 `bin/` 目录是否在普通和后台 Bash 调用的 PATH 中。
 
 ## 许可证
 
