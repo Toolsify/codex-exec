@@ -154,7 +154,34 @@ sub check_run {
     printf "# process group escalation completed in %.2fs\n", $elapsed if $stubborn;
 }
 
-if ($stage eq 'burst') {
+if ($stage eq 'late') {
+    # Perl runs END blocks after cxe has finalized its artifacts and called exit.
+    # Scope the injected signal to the wrapper even though the fake CLI uses Perl too.
+    open my $module, '>', "$ENV{HOME}/CxeLateSignal.pm" or die "create END test module: $!\n";
+    print {$module} <<'MODULE';
+package CxeLateSignal;
+END {
+    if ($0 eq $ENV{CXE_TEST_WRAPPER}) {
+        open my $marker, '>', "$ENV{HOME}/late-signal" or die $!;
+        print {$marker} "sent\n" or die $!;
+        close $marker or die $!;
+        kill 'TERM', $$ or die $!;
+    }
+}
+1;
+MODULE
+    close $module or die "close END test module: $!\n";
+    local $ENV{PERL5LIB} = $ENV{HOME};
+    local $ENV{PERL5OPT} = '-MCxeLateSignal';
+    local $ENV{CXE_TEST_WRAPPER} = $cxe;
+    my $status = system {$cxe} $cxe, '--out-dir', $out, 'late signal';
+    open my $exit_code, '<', "$out/exit.code" or die "open exit.code: $!\n";
+    my $recorded = <$exit_code> // '';
+    chomp $recorded;
+    die "late signal recorder did not run\n" unless -s "$ENV{HOME}/late-signal";
+    die "late signal changed wrapper status to $status (exit.code $recorded)\n"
+        unless $status == 0 && $recorded eq '0';
+} elsif ($stage eq 'burst') {
     my $rounds = 100;
     # Reserve the final second of the 20-second budget for END cleanup.
     local $SIG{ALRM} = sub { die "burst reached its time limit\n" };

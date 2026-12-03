@@ -58,6 +58,7 @@ else
 fi
 result=0
 /usr/bin/env -i HOME="$test_home" TMPDIR="$TMPDIR" PATH="$test_home/bin:/usr/bin:/bin" LC_ALL=C \
+    CXE_STORM_ROUNDS="${CXE_STORM_ROUNDS-24}" \
     "$@" /bin/sh -s "$tests" "$canary" <<'TESTS' || result=$?
 set -eu
 tests=$1
@@ -132,6 +133,8 @@ fi
 echo 'ok - installer refuses an existing foreign file with exit 73'
 
 /bin/sh "$tests/suite.sh" "$tests/../bin/cxe" </dev/null
+/usr/bin/perl "$tests/storm.pl" "$repo/bin/cxe" "$CXE_STORM_ROUNDS"
+echo "ok - signal storm completes $CXE_STORM_ROUNDS rounds with matching exit codes and no survivors"
 
 if command -v zsh >/dev/null; then
     calls=$HOME/fake/calls

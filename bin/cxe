@@ -5,13 +5,23 @@ use Fcntl qw(:DEFAULT :mode);
 use File::Copy qw(copy);
 use File::Path qw(make_path);
 use File::Spec;
+use IO::Handle ();
 use POSIX qw(:signal_h :sys_wait_h setpgid strftime _exit);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+
+use constant POLL_INTERVAL => 0.01;
 
 # Preserve nohup and other inherited ignores. TERM always cancels a run.
 my @cancel_signals =
     grep { $_ eq 'TERM' || ($SIG{$_} // '') ne 'IGNORE' } qw(HUP INT QUIT TERM);
-my %cancel_code = (HUP => 128 + SIGHUP, INT => 128 + SIGINT,
-                   QUIT => 128 + SIGQUIT, TERM => 128 + SIGTERM);
+my %signal_number = (HUP => SIGHUP, INT => SIGINT, QUIT => SIGQUIT, TERM => SIGTERM);
+my %cancel_code = map { $_ => 128 + $signal_number{$_} } keys %signal_number;
+
+sub pending_cancellations {
+    my $pending = POSIX::SigSet->new;
+    sigpending($pending) or die "read pending signals: $!\n";
+    return grep { $pending->ismember($signal_number{$_}) } @cancel_signals;
+}
 
 sub usage_error {
     print STDERR "cxe: $_[0]\n";
@@ -159,12 +169,32 @@ sub save_task {
     if (@$words) {
         print {$task} join(' ', @$words) or die "write task.md: $!\n";
     } else {
-        copy($source // \*STDIN, $task) or die "copy task: $!\n";
+        my $input = $source // \*STDIN;
+        my $readable = '';
+        vec($readable, fileno($input), 1) = 1;
+        $task->autoflush(1);
+        # Poll even on an idle pipe so cancellation can end input capture.
+        while (!pending_cancellations()) {
+            my $ready = $readable;
+            my $count = select($ready, undef, undef, POLL_INTERVAL);
+            if ($count < 0) {
+                next if $!{EINTR};
+                die "wait for task input: $!\n";
+            }
+            next unless $count;
+            my $length = sysread $input, my $chunk, 8192;
+            if (!defined $length) {
+                next if $!{EINTR} || $!{EAGAIN};
+                die "read task input: $!\n";
+            }
+            last if $length == 0;
+            print {$task} $chunk or die "write task.md: $!\n";
+        }
     }
     seek $task, 0, 0 or die "rewind task.md: $!\n";
     # Scan in chunks so even a large whitespace-only task uses bounded memory.
     my $has_content = 0;
-    until ($has_content) {
+    until ($has_content || pending_cancellations()) {
         my $length = read $task, my $chunk, 8192;
         defined $length or die "read task.md: $!\n";
         last if $length == 0;
@@ -175,21 +205,11 @@ sub save_task {
 }
 
 sub run_child {
-    my ($cmd, $cwd, $files, $pending_signal, $signal_handlers) = @_;
-    # Neither side may handle cancellation until the child has its own group.
-    my $signals = POSIX::SigSet->new(SIGHUP, SIGINT, SIGQUIT, SIGTERM);
-    my $previous = POSIX::SigSet->new;
-    sigprocmask(SIG_BLOCK, $signals, $previous) or die "block signals: $!\n";
-    if ($$pending_signal) {
-        sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
-        return $cancel_code{$$pending_signal};
-    }
+    my ($cmd, $cwd, $files, $previous) = @_;
+    my ($pending_signal) = pending_cancellations();
+    return $cancel_code{$pending_signal} if $pending_signal;
     my $pid = fork;
-    if (!defined $pid) {
-        my $error = $!;
-        sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
-        die "fork: $error\n";
-    }
+    defined $pid or die "fork: $!\n";
     if (!$pid) {
         open my $diagnostic, '>&', \*STDERR or do { warn "cxe: duplicate stderr: $!\n"; _exit(74) };
         my $code = 74;
@@ -211,35 +231,33 @@ sub run_child {
         _exit($code);
     }
     setpgid($pid, $pid); # The child also calls setpgid before exec.
-    my ($interrupted, $escalated);
-    my $forward = sub {
-        my ($signal) = @_;
-        my $first = !defined $interrupted;
-        $interrupted //= $signal;
-        # Drop repeats in the kernel. Other cancellation signals and the timer stay active.
-        $SIG{$signal} = 'IGNORE';
-        kill $signal, -$pid;
-        alarm 2 if $first;
-    };
-    my ($waited, $status);
-    {
-        local $signal_handlers->{cancel} = $forward;
-        local $SIG{ALRM} = sub {
-            $escalated = kill 'KILL', -$pid;
-        };
-        sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
-        do { $waited = waitpid($pid, 0) } while $waited < 0 && $!{EINTR};
-        $status = $?;
-        # Stop escalation and return dispatch to the main phase while cancellation is blocked.
-        sigprocmask(SIG_BLOCK, $signals) or die "block signals: $!\n";
-        alarm 0;
-        # The alarm already killed the group if the child stalled.
-        if (!$escalated) {
-            kill 'KILL', -$pid if $interrupted;
+    my ($interrupted, $deadline, $escalated, $status);
+    my %forwarded;
+    while (1) {
+        # A signal's pending bit stays set after we forward it. Track what
+        # has been forwarded without unblocking any cancellation signals.
+        for my $signal (pending_cancellations()) {
+            next if $forwarded{$signal};
+            $forwarded{$signal} = 1;
+            unless (defined $interrupted) {
+                $interrupted = $signal;
+                $deadline = clock_gettime(CLOCK_MONOTONIC) + 2;
+            }
+            kill $signal, -$pid;
         }
+        my $waited = waitpid($pid, WNOHANG);
+        if ($waited == $pid) {
+            $status = $?;
+            last;
+        }
+        die "wait for codex: $!\n" if $waited < 0 && !$!{EINTR};
+        if (defined($deadline) && clock_gettime(CLOCK_MONOTONIC) >= $deadline) {
+            $escalated = kill 'KILL', -$pid;
+            undef $deadline;
+        }
+        select undef, undef, undef, POLL_INTERVAL;
     }
-    sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
-    $waited == $pid or die "wait for codex: $!\n";
+    kill 'KILL', -$pid if $interrupted && !$escalated;
     return 128 + WTERMSIG($status) if WIFSIGNALED($status);
     return $interrupted ? $cancel_code{$interrupted} : WEXITSTATUS($status);
 }
@@ -292,32 +310,27 @@ sub main {
     if (defined $opt->{file}) {
         open $source, '<:raw', $opt->{file} or usage_error("open task file $opt->{file}: $!");
     }
-    # Keep a non-throwing handler in scope while reserving and finalizing artifacts.
-    my $pending_signal;
-    my $record_signal = sub { $pending_signal //= $_[0] };
-    my $signal_handlers = {};
-    my $dispatch = sub { ($signal_handlers->{cancel} // $record_signal)->(@_) };
-    local @SIG{@cancel_signals} = ($dispatch) x @cancel_signals;
+    # Keep cancellation signals blocked through process exit, including
+    # during artifact finalization. Only the child restores the old mask.
+    my $signals = POSIX::SigSet->new(@signal_number{@cancel_signals});
+    my $previous = POSIX::SigSet->new;
+    sigprocmask(SIG_BLOCK, $signals, $previous) or die "block signals: $!\n";
+    $SIG{TERM} = 'DEFAULT' if ($SIG{TERM} // '') eq 'IGNORE';
     my $mask = umask 0077;
     my $files = reserve_outputs($dir);
     umask $mask;
     my $code = 74;
     my $ok = eval {
-        my $has_content;
-        {
-            my $cancel = sub {
-                $record_signal->(@_);
-                die "interrupted by SIG$pending_signal\n";
-            };
-            local $signal_handlers->{cancel} = $cancel;
-            print STDERR "cxe: out-dir: $dir\n";
-            die "interrupted by SIG$pending_signal\n" if $pending_signal;
-            print {$files->{'cmd.txt'}} $listing or die "write cmd.txt: $!\n";
-            close $files->{'cmd.txt'} or die "close cmd.txt: $!\n";
-            $has_content = save_task($files->{'task.md'}, $words, $source);
-        }
+        print STDERR "cxe: out-dir: $dir\n";
+        my ($pending_signal) = pending_cancellations();
+        die "interrupted by SIG$pending_signal\n" if $pending_signal;
+        print {$files->{'cmd.txt'}} $listing or die "write cmd.txt: $!\n";
+        close $files->{'cmd.txt'} or die "close cmd.txt: $!\n";
+        my $has_content = save_task($files->{'task.md'}, $words, $source);
+        ($pending_signal) = pending_cancellations();
+        die "interrupted by SIG$pending_signal\n" if $pending_signal;
         if ($has_content) {
-            $code = run_child(\@cmd, $cwd, $files, \$pending_signal, $signal_handlers);
+            $code = run_child(\@cmd, $cwd, $files, $previous);
         } else {
             warn "cxe: empty prompt\n";
             $code = 64;
@@ -326,6 +339,7 @@ sub main {
     };
     if (!$ok) {
         warn "cxe: $@";
+        my ($pending_signal) = pending_cancellations();
         $code = $cancel_code{$pending_signal} if $pending_signal;
     }
     # codex may atomically replace the original last.txt under its own umask.

@@ -397,7 +397,7 @@ pass 'a stubborn codex and grandchild are killed together after two seconds with
 
 new_run
 (FAKE_WAIT=stubborn-grandchild signal_test child TERM 137) || fail 'stubborn codex and signal-ignoring grandchild'
-pass 'alarm escalation kills a codex and grandchild that both ignore TERM'
+pass 'escalation kills a codex and grandchild that both ignore TERM'
 
 new_run
 (FAKE_WAIT=exit-cleanly signal_test child TERM 143) || fail 'clean child exit after TERM'
@@ -441,5 +441,9 @@ for sig in HUP INT QUIT; do
     test "$(cat "$fake/signal")" = TERM || fail "codex did not receive TERM with inherited $sig ignore"
     pass "inherited $sig ignore lets the wrapper and codex exit normally, while TERM still cleans the group"
 done
+
+new_run
+signal_test late TERM 0 || fail 'late TERM after artifact finalization'
+pass 'TERM after finalization leaves the process status and exit.code at zero'
 
 echo "# $count command-level checks passed"
