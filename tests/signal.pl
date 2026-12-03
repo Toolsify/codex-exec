@@ -7,6 +7,7 @@ use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 # Fork directly. Shells may make background commands inherit an ignored SIGINT.
 my ($stage, $signal, $cxe, $out, $expected) = @ARGV;
 my $mode = $ENV{FAKE_WAIT} // '';
+my $stubborn = $mode eq 'stubborn' || $mode eq 'stubborn-grandchild';
 my ($pid, $fake_pid, $grandchild_pid, $log);
 
 sub now { clock_gettime(CLOCK_MONOTONIC) }
@@ -71,7 +72,7 @@ sub await_ready {
     }
     until_deadline(now() + 5, sub { -s "$log/ready" && ($fake_pid = read_pid("$log/pid")) })
         or die "fake codex did not start\n";
-    if ($mode eq 'grandchild' || $mode eq 'stubborn' || $mode eq 'exit-cleanly') {
+    if ($mode eq 'grandchild' || $stubborn || $mode eq 'exit-cleanly') {
         $grandchild_pid = read_pid("$log/gc.pid") or die "missing fake grandchild pid\n";
         kill 0, $grandchild_pid or die "fake grandchild did not start\n";
     }
@@ -126,7 +127,7 @@ sub check_run {
     my $died_from_term = $round && WIFSIGNALED($status) && WTERMSIG($status) == SIGTERM;
     die "unexpected wrapper status $status$after, expected exit $expected\n"
         unless $status == ($expected << 8) || $died_from_term;
-    if ($mode eq 'stubborn') {
+    if ($stubborn) {
         die "expected about two seconds before escalation, got ${elapsed}s\n" unless $elapsed >= 1.8;
     }
     die "fake codex survived wrapper$after\n" if $fake_pid && kill 0, $fake_pid;
@@ -135,7 +136,7 @@ sub check_run {
             or die "fake grandchild survived wrapper\n";
     }
     ($fake_pid, $grandchild_pid, $log) = ();
-    printf "# process group escalation completed in %.2fs\n", $elapsed if $mode eq 'stubborn';
+    printf "# process group escalation completed in %.2fs\n", $elapsed if $stubborn;
 }
 
 if ($stage eq 'burst') {

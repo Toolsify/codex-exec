@@ -388,6 +388,10 @@ test "$(cat "$out/exit.code")" = 137 || fail 'exit.code after escalating to KILL
 pass 'a stubborn codex and grandchild are killed together after two seconds with exit.code 137'
 
 new_run
+(FAKE_WAIT=stubborn-grandchild signal_test child TERM 137) || fail 'stubborn codex and signal-ignoring grandchild'
+pass 'alarm escalation kills a codex and grandchild that both ignore TERM'
+
+new_run
 (FAKE_WAIT=exit-cleanly signal_test child TERM 143) || fail 'clean child exit after TERM'
 test "$(cat "$fake/signal")" = TERM || fail 'cleanly exiting codex did not receive TERM'
 pass 'a clean codex exit after TERM records 143 and kills the signal-ignoring grandchild'
