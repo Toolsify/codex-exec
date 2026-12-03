@@ -175,7 +175,7 @@ sub save_task {
 }
 
 sub run_child {
-    my ($cmd, $cwd, $files, $pending_signal) = @_;
+    my ($cmd, $cwd, $files, $pending_signal, $signal_handlers) = @_;
     # Neither side may handle cancellation until the child has its own group.
     my $signals = POSIX::SigSet->new(SIGHUP, SIGINT, SIGQUIT, SIGTERM);
     my $previous = POSIX::SigSet->new;
@@ -219,14 +219,14 @@ sub run_child {
     };
     my ($waited, $status);
     {
-        local @SIG{@cancel_signals} = ($forward) x @cancel_signals;
+        local $signal_handlers->{cancel} = $forward;
         local $SIG{ALRM} = sub {
             $escalated = kill 'KILL', -$pid;
         };
         sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
         do { $waited = waitpid($pid, 0) } while $waited < 0 && $!{EINTR};
         $status = $?;
-        # Keep signals blocked while stopping escalation and reinstating the main handler.
+        # Stop escalation and return dispatch to the main phase while cancellation is blocked.
         sigprocmask(SIG_BLOCK, $signals) or die "block signals: $!\n";
         alarm 0;
         # The alarm already killed the group if the child stalled.
@@ -291,7 +291,9 @@ sub main {
     # Keep a non-throwing handler in scope while reserving and finalizing artifacts.
     my $pending_signal;
     my $record_signal = sub { $pending_signal //= $_[0] };
-    local @SIG{@cancel_signals} = ($record_signal) x @cancel_signals;
+    my $signal_handlers = {};
+    my $dispatch = sub { ($signal_handlers->{cancel} // $record_signal)->(@_) };
+    local @SIG{@cancel_signals} = ($dispatch) x @cancel_signals;
     my $mask = umask 0077;
     my $files = reserve_outputs($dir);
     umask $mask;
@@ -303,7 +305,7 @@ sub main {
                 $record_signal->(@_);
                 die "interrupted by SIG$pending_signal\n";
             };
-            local @SIG{@cancel_signals} = ($cancel) x @cancel_signals;
+            local $signal_handlers->{cancel} = $cancel;
             print STDERR "cxe: out-dir: $dir\n";
             die "interrupted by SIG$pending_signal\n" if $pending_signal;
             print {$files->{'cmd.txt'}} $listing or die "write cmd.txt: $!\n";
@@ -311,7 +313,7 @@ sub main {
             $has_content = save_task($files->{'task.md'}, $words, $source);
         }
         if ($has_content) {
-            $code = run_child(\@cmd, $cwd, $files, \$pending_signal);
+            $code = run_child(\@cmd, $cwd, $files, \$pending_signal, $signal_handlers);
         } else {
             warn "cxe: empty prompt\n";
             $code = 64;

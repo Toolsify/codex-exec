@@ -51,6 +51,7 @@ sub launch {
 }
 
 END {
+    local $?;
     if (defined $log && $stage ne 'stdin') {
         $grandchild_pid //= read_pid("$log/gc.pid");
         $fake_pid //= read_pid("$log/pid");
