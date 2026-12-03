@@ -166,12 +166,20 @@ for my $skill (sort keys %skill_phrases) {
     my $tools = $fields{'allowed-tools'} // '';
     die "$path allowed-tools must omit Write, Edit and NotebookEdit\n"
         if $tools =~ /\b(?:Write|Edit|NotebookEdit)\b/;
-    die "$path must declare a comma-separated tool list\n"
-        unless $tools =~ /\A[A-Za-z]+(?:, [A-Za-z]+)*\z/;
     if ($skill eq 'task-publish') {
+        die "$path allowed-tools must omit bare Bash\n"
+            if $tools =~ /(?:\A|[\s,])Bash(?=[\s,]|\z)/;
+        die "$path allowed-tools must omit push\n"
+            if $tools =~ /push/;
+        die "$path allowed-tools must include Bash(git ls-remote *)\n"
+            unless $tools =~ /(?:\A| )Bash\(git ls-remote \*\)(?= |\z)/;
+        die "$path must declare a space-separated tool list\n"
+            unless $tools =~ /\A[A-Za-z]+(?:\([^()]+\))?(?: [A-Za-z]+(?:\([^()]+\))?)*\z/;
         die "$path must declare disable-model-invocation: true\n"
             unless ($fields{'disable-model-invocation'} // '') eq 'true';
     } else {
+        die "$path must declare a comma-separated tool list\n"
+            unless $tools =~ /\A[A-Za-z]+(?:, [A-Za-z]+)*\z/;
         die "$path must allow description-based invocation\n"
             if exists $fields{'disable-model-invocation'};
     }
