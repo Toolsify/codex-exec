@@ -263,33 +263,47 @@ for my $signal (qw(HUP INT QUIT TERM)) {
 }
 printf "ok - HUP/INT/QUIT/TERM preserve cancellation codes and artifacts and reap guardian (max forwarding %.1fms)\n", $max_forward_ms;
 
-# Pause only the child-side join to put SIGKILL exactly before the parent
-# check. Holding the guardian lets the test observe any premature fake exec.
+# Pause the child-side join to put SIGKILL exactly before the parent check.
+# Hold the guardian's TERM without stopping it. A stopped orphaned group can
+# receive SIGHUP and SIGCONT from the kernel, masking a missing parent check.
 write_file("$work/CxePauseJoin.pm", <<'MODULE');
 package CxePauseJoin;
 use strict;
 use warnings;
 use POSIX ();
+sub await_release {
+    my ($path) = @_;
+    local $SIG{ALRM} = sub { POSIX::_exit(97) };
+    alarm 5;
+    select undef, undef, undef, 0.005 until -e $path;
+    alarm 0;
+}
+
+my $is_guardian;
 my $setpgid = \&POSIX::setpgid;
 {
     no warnings 'redefine';
     *POSIX::setpgid = sub {
         my ($pid, $group) = @_;
         my $result = $setpgid->(@_);
+        $is_guardian = 1 if $result && $pid == 0 && $group == 0;
         if ($result && $pid == 0 && $group > 1) {
             my $log = "$ENV{HOME}/fake";
             open my $joined, '>', "$log/joined.tmp" or die $!;
             print {$joined} "$$ $group\n" or die $!;
             close $joined or die $!;
             rename "$log/joined.tmp", "$log/joined" or die $!;
-            local $SIG{ALRM} = sub { POSIX::_exit(97) };
-            alarm 5;
-            select undef, undef, undef, 0.005 until -e "$log/release-join";
-            alarm 0;
+            await_release("$log/release-join");
         }
         return $result;
     };
 }
+*CORE::GLOBAL::kill = sub {
+    my ($signal, @targets) = @_;
+    await_release("$ENV{HOME}/fake/release-guardian")
+        if $is_guardian && $signal eq 'TERM' && @targets == 1 && $targets[0] == -$$;
+    return CORE::kill($signal, @targets);
+};
 1;
 MODULE
 launch('join-window', 'release', PERL5LIB => $work, PERL5OPT => '-MCxePauseJoin');
@@ -297,15 +311,12 @@ await(now() + 5, sub { -s "$run->{log}/joined" }, 'child did not enter the join 
 my ($child, $guardian) = (read_file("$run->{log}/joined") // '') =~ /\A([0-9]+) ([0-9]+)\n\z/;
 die "invalid join-window PIDs\n" unless defined($child) && $child > 1 && $guardian > 1;
 check_group($child, $guardian, undef);
-kill 'STOP', $guardian or die "stop recorded guardian: $!\n";
-await(now() + 1, sub { my %info = process_info($guardian); ($info{$guardian}{state} // '') =~ /\AT/ },
-    'guardian did not stop before join-window test');
 kill 'KILL', $run->{wrapper} or die "kill wrapper during child join: $!\n";
 check_killed_wrapper(now() + 1);
 write_file("$run->{log}/release-join", 'released');
 await(now() + 1, sub { -e "$run->{log}/calls" || !running($child) }, 'child did not exit after losing its parent');
 die "child executed fake codex after losing its parent in the join window\n" if -e "$run->{log}/calls";
-kill 'CONT', $guardian or die "resume recorded guardian: $!\n";
+write_file("$run->{log}/release-guardian", 'released');
 await(now() + 3, sub { !running($guardian) }, 'join-window guardian did not exit');
 $run = undef;
 print "ok - wrapper SIGKILL during child join stops the child before exec\n";
