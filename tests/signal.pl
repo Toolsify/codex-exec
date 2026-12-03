@@ -121,7 +121,7 @@ sub check_run {
     my $after = $round ? " in burst round $round" : '';
     open my $exit_code, '<', "$output/exit.code" or die "open exit.code$after: $!\n";
     my $recorded = <$exit_code> // '';
-    die "empty exit.code$after\n" if $recorded eq '';
+    die "empty exit.code$after (wrapper status $status)\n" if $recorded eq '';
     chomp $recorded;
     die "exit.code $recorded$after, expected $expected\n" unless $recorded eq $expected;
     my $died_from_term = $round && WIFSIGNALED($status) && WTERMSIG($status) == SIGTERM;

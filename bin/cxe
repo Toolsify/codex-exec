@@ -217,19 +217,24 @@ sub run_child {
         alarm 2 unless $interrupted;
         $interrupted //= $_[0];
     };
-    local @SIG{@cancel_signals} = ($forward) x @cancel_signals;
-    local $SIG{ALRM} = sub {
-        $escalated = kill 'KILL', -$pid;
-    };
-    sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
-    my $waited;
-    do { $waited = waitpid($pid, 0) } while $waited < 0 && $!{EINTR};
-    my $status = $?;
-    alarm 0;
-    # The alarm already killed the group if the child stalled.
-    if (!$escalated) {
-        kill 'KILL', -$pid if $interrupted;
+    my ($waited, $status);
+    {
+        local @SIG{@cancel_signals} = ($forward) x @cancel_signals;
+        local $SIG{ALRM} = sub {
+            $escalated = kill 'KILL', -$pid;
+        };
+        sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
+        do { $waited = waitpid($pid, 0) } while $waited < 0 && $!{EINTR};
+        $status = $?;
+        # Keep signals blocked while stopping escalation and reinstating the main handler.
+        sigprocmask(SIG_BLOCK, $signals) or die "block signals: $!\n";
+        alarm 0;
+        # The alarm already killed the group if the child stalled.
+        if (!$escalated) {
+            kill 'KILL', -$pid if $interrupted;
+        }
     }
+    sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
     $waited == $pid or die "wait for codex: $!\n";
     return 128 + WTERMSIG($status) if WIFSIGNALED($status);
     return $interrupted ? $cancel_code{$interrupted} : WEXITSTATUS($status);
