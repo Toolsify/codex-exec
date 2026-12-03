@@ -1,7 +1,10 @@
 {
-  "name": "cx-local",
+  "name": "codex-exec",
   "owner": {
-    "name": "xi"
+    "name": "Toolsify"
+  },
+  "metadata": {
+    "description": "Background Codex execution for Claude Code."
   },
   "plugins": [
     {

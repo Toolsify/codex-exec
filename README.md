@@ -1,59 +1,145 @@
 # cxe
 
-`cxe` 用本机的 `codex exec` 执行任务，通过 stdin 传入正文并保存运行记录。工具名避开 shell 里常见的 `alias cx=codex`，配置沿用 `cx` 命名。
+[简体中文](README.zh-CN.md)
 
-实现选用 macOS 自带的 `/usr/bin/perl` 和核心模块，偏离了原任务说明优先选用 POSIX sh、Bash 或 Node 的建议。Apple 已预告未来可能移除系统 Perl，届时需要迁移。
+Run codex exec from Claude Code in the background — a CLI wrapper and a Claude Code plugin with per-run model, effort and sandbox control.
 
-```sh
-bin/cxe --dry-run -m example-model -e ultra --tier default '检查参数'
-bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
-```
+The executable is named `cxe` to avoid shell aliases such as `alias cx=codex`. Configuration uses the `cx` name.
 
-| 选项 | 效果 |
-|---|---|
-| `-m, --model M` · `-e, --effort E` | 传 `-m M` 和 `-c model_reasoning_effort=E` |
-| `--tier T` · `--fast` | 原样传 `-c service_tier=T`，包括 `default`。`--fast` 取 `fast` |
-| `--sandbox yolo\|ws\|ro` | 分别传 `--dangerously-bypass-approvals-and-sandbox`、`-s workspace-write`、`-s read-only` |
-| `-C, --cd DIR` · `--out-dir D` | 前者设置子进程工作目录并传 `-C`，后者指定产物目录 |
-| `--task-file F` · 位置文字 · stdin | 三选一。位置参数以一个空格连接，文件和 stdin 保留全部字节。空正文或仅含空格、Tab、CR、LF 的正文退出 64 |
-| `-- 原生参数…` · `--dry-run` · `-h, --help` | 原生参数保序放在最终的 `-` 前。dry-run 逐行打印 argv，help 显示用法 |
+## Install
 
-**默认值。** 优先级为命令行 / 原生同类互斥（退出 64）→ 原生 → 环境变量 → 默认文件 → 不传。这是用户于 2026-12-03 对原任务说明 §4 的有意修订。原生参数覆盖环境或文件值时，每类在 stderr 提示一行。
+`cxe` uses `/usr/bin/perl` and its core modules. Put the Codex CLI on your PATH. The plugin also requires Claude Code.
 
-文件路径为 `${CX_CONFIG:-$HOME/.config/cx/defaults.env}`，只读字面量 `KEY=VALUE`，支持 `CX_MODEL`、`CX_EFFORT`、`CX_TIER`、`CX_SANDBOX`、`CX_OUT_ROOT`。可复制 `defaults.env.example` 启用个人预设，其中沙箱为 yolo。空环境变量屏蔽文件中的同名值，例如 `CX_SANDBOX= cxe '任务'` 临时关闭文件里的默认 yolo，把沙箱选择交给 Codex。要显式收紧沙箱，请用 `--sandbox ro` 或 `--sandbox ws`，因为 `-c sandbox_mode=…` 只会作为配置覆盖传给 Codex。
-
-**已知边界。** 扫描按 `codex exec --help` 0.172.0 的已知选项消费参数值，未知选项视为无值，后续参数仍会参与同类判定。别名和隐藏选项以 `codex exec --yolo --help` 之类的解析探测为准，wrapper 只覆盖已知的一组，包括 `--yolo`。
-
-原生 `-p` / `--profile` 选中的 profile 可以设置 `sandbox_mode`。`cxe` 不读取 profile，因此默认文件含 `CX_SANDBOX=yolo` 时，`-- -p safe` 仍会追加优先于 profile 的 yolo 开关。要收紧沙箱，请用 `--sandbox ro` 或 `--sandbox ws`。
-
-**产物。** 默认目录为 `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`，可用 `CX_OUT_ROOT` 改根目录。每次保存 `task.md`、`cmd.txt`、`events.jsonl`、`last.txt`、`stderr.log`、`exit.code`。目录 0700，文件 0600，已有同名产物时退出。stderr 报告目录和退出码，仅在 stdout 是 TTY 时额外显示末条消息。wrapper 总会接管 TERM，并接管启动时未被忽略的 HUP、INT 和 QUIT。这些信号转发给 Codex 进程组，子进程两秒未退出时强制结束整组。若 wrapper 自身收到 SIGKILL，需手动对仍在运行的组执行 `kill -- -<pgid>`。
-
-**安装。** 在终端依次执行 `claude plugin marketplace add /path/to/codex-exec` 和 `claude plugin install cxe@cx-local`。本地 marketplace 的 `source` 为 `./`，源码保留在仓库根目录，修改后可在新会话加载或用 `/reload-plugins` 重载。在 Claude Code 手动输入 `/cxe:cxe 任务文字`，Codex 后台执行，Claude 审查改动。菜单里输入 `/cxe` 会高亮匹配。开发时用 `claude --plugin-dir /path/to/codex-exec` 启动，再输入 `/cxe:cxe --dry-run 测试`。需精确保留 Claude 模板变量的任务请用 `--task-file`。[Claude Code 命令与调用控制](https://code.claude.com/docs/en/skills#control-who-invokes-a-skill)
-
-在终端直接调用 `cxe` 时，用 `./install.sh --dry-run` 预览，再用 `./install.sh` 创建 `~/.local/bin/cxe` 软链，并将 `~/.local/bin` 加入终端 PATH。
-
-## 已验证 / 未验证
-
-**[已验证]** `sh tests/run.sh` 使用假 Codex 验证参数、stdin、产物、TTY 和进程组退出。zsh 用例实际展开 `alias cx=codex`，验证 `cx` 直达假 Codex，`cxe` 仍通过包装器执行 dry-run 和普通调用。macOS 沙箱金丝雀验证了外部路径的写入会被拒绝。安装器通过 dry-run 检查。
-
-手动使用 `tests/fake-codex` 时，须将它以可执行的 `codex` 名称放在 PATH 首位的目录。`tests/run.sh` 会复制并显式设置执行权限。
-
-前轮使用本机 `codex-cli 0.172.0` 和只读沙箱进行了以下探测。第 3 轮使用本地假 Codex 测试和静态检查。
-
-| Tier | 客户端解析 | 服务端接受 |
-|---|---|---|
-| `fast` | **[未验证]** Codex 的探测策略 `policy.sb` 阻止写入 `~/.codex`，初始化报 `Operation not permitted (os error 1)`，与 tier 值无关 | **[未验证]** 初始化阶段已退出 |
-| `default` | **[已验证]** 进入回合，`thread_settings.service_tier` 为 `default` | **[未验证]** 探测隔离了 `auth.json`，请求返回 401 Missing bearer or basic authentication |
-| `ultrafast` | **[已验证]** 进入回合只证实字符串 `ultrafast` 写入 `thread_settings.service_tier` | **[未验证]** 探测隔离了 `auth.json`，请求返回同样的 401 |
-
-后两次探测将真实 `config.toml` 软链到隔离的 Codex HOME，探测记录未交代该配置是否含 `service_tier="fast"`。**[未验证]** `default` 能否覆盖全局的 `fast`。**[已验证]** 后两次的 rollout 位于临时 `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`，tier 见 `thread_settings_applied` 事件的 `payload.thread_settings.service_tier`，`turn_context.payload.effort` 均为 `ultra`。
-
-**[已验证]** 测试用系统 Perl 的 `JSON::PP` 检查两个插件清单，并确认 Git 中 `bin/cxe` 的模式为 100755。**[未验证]** 插件 `bin/` 实际进 PATH、`run_in_background` 的后台 Bash 是否也看得到该 PATH、插件加载时可执行位是否保留、`/cxe:cxe` 的真实交互。
-
-待用户在真实登录态下补测以下只读命令。每条都会发起一次真实模型调用。
+**Claude Code plugin**
 
 ```sh
-cxe --sandbox ro --tier fast 'Reply OK.'
-cxe --sandbox ro --tier default 'Reply OK.'
-cxe --sandbox ro --tier ultrafast 'Reply OK.'
+claude plugin marketplace add Toolsify/codex-exec
+claude plugin install cxe@codex-exec
 ```
+
+**Terminal CLI**
+
+Clone the repository and run these commands from its root.
+
+```sh
+./install.sh --dry-run
+./install.sh
+```
+
+The installer links `~/.local/bin/cxe` to this checkout. Keep the checkout and add `~/.local/bin` to your PATH.
+
+## Usage
+
+```sh
+cxe --dry-run -m example-model -e ultra --tier default 'Check the arguments'
+cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
+printf '%s\n' 'Review the retry logic' | cxe --sandbox ro
+```
+
+Invoke the plugin manually in Claude Code.
+
+```text
+/cxe:cxe --sandbox ro Review the retry logic
+/cxe:cxe --sandbox ro --task-file brief.md
+```
+
+The command starts one background Bash task. After a successful run, Claude reviews the changes. Use `--task-file` to preserve text that contains Claude Code template variables.
+
+## Options
+
+| Option | Effect |
+| --- | --- |
+| `-m, --model MODEL` | Passes `-m MODEL` to Codex. |
+| `-e, --effort EFFORT` | Passes `-c model_reasoning_effort=EFFORT`. |
+| `--tier TIER`, `--fast` | Passes `-c service_tier=TIER` as given, including `default`. `--fast` passes `fast`. |
+| `--sandbox yolo\|ws\|ro` | Passes `--dangerously-bypass-approvals-and-sandbox`, `-s workspace-write`, or `-s read-only`, respectively. |
+| `-C, --cd DIR` | Runs Codex in `DIR` and passes it via `-C`. |
+| `--out-dir DIR` | Sets the artifact directory. |
+| `--task-file FILE`, task words, or stdin | Supply one source. The wrapper joins task words with one space and preserves every byte of a file or stdin. An empty prompt or a prompt made up entirely of spaces, tabs, CR and LF exits 64. |
+| `-- native args…` | Passes the arguments as given, in order, before the final `-` that selects stdin. |
+| `--dry-run` | Prints one argument per line and exits before creating artifacts or starting Codex. |
+| `-h, --help` | Shows usage. |
+
+## Defaults & precedence
+
+The wrapper uses the same conflict policy for model, effort, tier and sandbox.
+
+1. A wrapper CLI option and a native argument in the same category conflict. `cxe` names both in its error message and exits 64 before creating artifacts.
+2. An explicit wrapper CLI option overrides environment and file defaults.
+3. A native argument overrides an environment or file default in its category. `cxe` prints one notice on stderr for each overridden default.
+4. An environment variable overrides the defaults file. An empty environment value suppresses the file value.
+5. With no value from any source, `cxe` leaves the setting to Codex.
+
+Set `CX_CONFIG` to override the defaults file path, which is `~/.config/cx/defaults.env`. The file accepts literal `KEY=VALUE` lines for `CX_MODEL`, `CX_EFFORT`, `CX_TIER`, `CX_SANDBOX` and `CX_OUT_ROOT`. Copy [defaults.env.example](defaults.env.example) and uncomment the settings you want. Only enable `yolo` when you explicitly trust the task and working directory. It disables sandboxing and approvals.
+
+## Artifacts
+
+Each run writes to `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`. Set `CX_OUT_ROOT` to change the root or `--out-dir` to set the entire path.
+
+| File | Contents |
+| --- | --- |
+| `task.md` | The prompt sent to Codex on stdin. |
+| `cmd.txt` | Codex arguments, one per line, with the prompt body kept in `task.md`. |
+| `events.jsonl` | Codex stdout in JSONL format. |
+| `last.txt` | The last Codex message. |
+| `stderr.log` | Codex stderr. |
+| `exit.code` | The wrapper's numeric exit code. |
+
+The run directory uses mode `0700` and the files use `0600`. An existing artifact with a reserved name causes the run to stop. The wrapper reports the directory and exit code on stderr, and prints the last message on stdout when stdout is a terminal.
+
+## Signals & exit codes
+
+`cxe` always handles TERM. It also handles HUP, INT and QUIT unless it inherited the signal as ignored, as with HUP under `nohup`. The wrapper forwards each signal type at most once to the Codex process group. If Codex is still running two seconds after the first cancellation, the wrapper sends KILL to the group. After a canceled leader finishes, the wrapper kills any remaining group members before finalizing artifacts. Late cancellation signals leave the selected exit code intact during finalization.
+
+When several types are pending together, the kernel reports a set with no arrival order. `cxe` processes that set in HUP, INT, QUIT, TERM order.
+
+| Outcome | Exit code |
+| --- | --- |
+| Codex exits normally | Codex's exit code. |
+| Codex exits normally after a cancellation was forwarded | 129 for HUP, 130 for INT, 131 for QUIT, or 143 for TERM, according to the first cancellation. |
+| Codex is terminated by a signal | 128 plus the terminating signal number, including 137 for KILL. |
+| Invalid usage or empty prompt | 64. |
+| Wrapper I/O or startup failure | 74. |
+| Codex executable missing | 127. |
+
+## Known boundaries
+
+- SIGKILL sent to the wrapper itself bypasses its cleanup. If its Codex process group is still running, use `kill -- -<pgid>` with the verified group ID.
+- A cancellation during process startup can terminate the wrapper before it creates a run directory.
+- A native `-p` or `--profile` can select a profile containing `sandbox_mode`. The wrapper leaves profiles to Codex. If you enable `CX_SANDBOX=yolo` in your defaults, `-- -p safe` still leaves that wrapper option in effect. The wrapper translates `--sandbox ro` and `--sandbox ws` into `-s read-only` and `-s workspace-write`.
+- Conflict detection recognizes the value-taking options from Codex CLI 0.172.0 and a known set of aliases and hidden options, including `--yolo`. An unknown option is treated as taking no value, so the next argument still participates in conflict detection.
+- macOS may remove its bundled Perl in a future release. The wrapper will need to migrate if that happens.
+
+## Testing
+
+Run the suite from the checkout.
+
+```sh
+sh tests/run.sh
+```
+
+The suite puts an executable copy of `tests/fake-codex` named `codex` first on PATH and uses a temporary HOME. The short storm test covers zero-gap TERM and mixed-signal floods, individual signals at random delays after artifact creation starts, and TERM flooding from process creation. For the last case, the test starts the wrapper with TERM ignored until `cxe` takes over the signal.
+
+Increase the number of storm rounds for a longer stress run.
+
+```sh
+CXE_STORM_ROUNDS=20000 sh tests/run.sh
+```
+
+## Verification status
+
+**Verified with fake Codex.** Argument handling, defaults and conflicts, prompt bytes, artifact permissions, exit codes, terminal output, and process-group cancellation. The suite exercises the installer with a temporary HOME and checks plugin manifests, command text, and executable file modes. On macOS, a canary checks that the test sandbox denies writes outside that HOME.
+
+The offline `claude plugin validate` check passed on a temporary copy. It reported the omitted version and missing catalog icon as warnings.
+
+| Tier | Codex CLI 0.172.0 client check | Service acceptance |
+| --- | --- | --- |
+| `fast` | Unverified. A filesystem restriction prevented CLI initialization. | Unverified. |
+| `default` | The client recorded `default` in its thread settings. | Unverified. The unauthenticated request returned HTTP 401. |
+| `ultrafast` | The client recorded `ultrafast` in its thread settings. | Unverified. The unauthenticated request returned HTTP 401. |
+
+**Unverified with the real clients.** Whether `default` overrides a global `fast` setting, the real `/cxe:cxe` interaction, whether the plugin loader preserves executable bits, and whether the plugin's `bin/` directory appears on PATH in both regular and background Bash calls.
+
+## License
+
+[MIT](LICENSE) © 2026 Toolsify.

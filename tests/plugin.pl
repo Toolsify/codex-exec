@@ -1,6 +1,5 @@
 use strict;
 use warnings;
-use utf8;
 use JSON::PP qw(decode_json);
 
 my ($repo) = @ARGV;
@@ -40,11 +39,22 @@ my $plugin = read_json('plugin.json');
 check_name($plugin->{name}, 'cxe');
 check_description($plugin, 'plugin.json');
 die "plugin.json must omit version\n" if exists $plugin->{version};
+die "plugin.json must name Toolsify as author\n"
+    unless ref($plugin->{author}) eq 'HASH' && ($plugin->{author}{name} // '') eq 'Toolsify';
+die "plugin.json must declare the public repository\n"
+    unless ($plugin->{repository} // '') eq 'https://github.com/Toolsify/codex-exec';
+die "plugin.json must declare the MIT license\n" unless ($plugin->{license} // '') eq 'MIT';
+my $keywords = $plugin->{keywords};
+die "plugin.json must declare the expected keywords\n"
+    unless ref($keywords) eq 'ARRAY' && "@$keywords" eq 'codex claude-code cli';
 
 my $marketplace = read_json('marketplace.json');
-check_name($marketplace->{name}, 'cx-local');
-die "marketplace.json must name xi as owner\n"
-    unless ref($marketplace->{owner}) eq 'HASH' && ($marketplace->{owner}{name} // '') eq 'xi';
+check_name($marketplace->{name}, 'codex-exec');
+die "marketplace.json must name Toolsify as owner\n"
+    unless ref($marketplace->{owner}) eq 'HASH' && ($marketplace->{owner}{name} // '') eq 'Toolsify';
+die "marketplace.json must define metadata\n" unless ref($marketplace->{metadata}) eq 'HASH';
+check_description($marketplace->{metadata}, 'marketplace metadata');
+die "marketplace.json must omit version\n" if exists $marketplace->{version};
 my $entries = $marketplace->{plugins};
 die "marketplace.json must contain one plugin entry\n"
     unless ref($entries) eq 'ARRAY' && @$entries == 1 && ref($entries->[0]) eq 'HASH';
@@ -60,18 +70,21 @@ my $markdown = do { local $/; <$command> };
 close $command or die "close commands/cxe.md: $!\n";
 my ($frontmatter, $body) = $markdown =~ /\A---\n(.*?)\n---\n(.*)\z/s;
 my $expected_frontmatter = <<'FRONTMATTER';
-description: 将任务交给本机 cxe，在 Codex 完成后审查改动
-argument-hint: "[选项] [--task-file FILE | 任务文字] [-- 原生参数...]"
+description: Run a task with local cxe and review the changes after Codex finishes
+argument-hint: "[options] [--task-file FILE | task text] [-- native args...]"
 allowed-tools: Bash
 disable-model-invocation: true
 FRONTMATTER
 die "cxe command must declare the expected frontmatter\n"
     unless defined($frontmatter) && "$frontmatter\n" eq $expected_frontmatter;
 die "cxe command must document how to invoke /cxe:cxe manually\n"
-    unless $body =~ /手动运行了插件命令 `\/cxe:cxe`/ && $body =~ /^\/cxe:cxe /m;
+    unless index($body, 'The user manually invoked the plugin command `/cxe:cxe`.') >= 0
+    && $body =~ /^\/cxe:cxe /m;
+die "cxe command must use a single background Bash call\n"
+    unless index($body, 'Use a single Bash tool call to launch the task with `run_in_background: true`.') >= 0;
 die "cxe command must stop immediately on failure and prohibit fallback\n"
-    unless index($body, '命令失败立即停止') >= 0
-    && index($body, '禁止重试、修改参数再跑、改用 `codex` 或官方插件。') >= 0;
+    unless index($body, 'If the command fails, stop immediately') >= 0
+    && index($body, 'Do not retry, change arguments and run again, or fall back to `codex` or the official plugin.') >= 0;
 die "cxe command must pass the user input through its arguments placeholder\n"
     unless $body =~ /^\$ARGUMENTS\n\z/m;
 print "ok - command frontmatter, manual invocation and stop-on-failure instructions are present\n";

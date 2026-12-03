@@ -45,8 +45,8 @@ args_are
 pass 'no wrapper settings are injected by default'
 
 new_run
-run -m hypothetical -e unlisted --tier future --sandbox yolo task
-args_are -m hypothetical -c model_reasoning_effort=unlisted -c service_tier=future --dangerously-bypass-approvals-and-sandbox
+run -m example-model -e unlisted --tier future --sandbox yolo task
+args_are -m example-model -c model_reasoning_effort=unlisted -c service_tier=future --dangerously-bypass-approvals-and-sandbox
 pass 'explicit model, effort, tier and yolo reach the fake CLI in full'
 
 new_run
@@ -61,29 +61,29 @@ mkdir -p "$HOME/.config/cx"
 cat > "$HOME/.config/cx/defaults.env" <<'CONFIG'
 # personal defaults
 
-CX_MODEL=file-model
+CX_MODEL=<model>
 CX_EFFORT=file-effort
 CX_TIER=file-tier
 CX_SANDBOX=yolo
 CONFIG
 new_run
 run task
-args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier --dangerously-bypass-approvals-and-sandbox
+args_are -m '<model>' -c model_reasoning_effort=file-effort -c service_tier=file-tier --dangerously-bypass-approvals-and-sandbox
 pass 'default file is discovered by its documented path'
 
 new_run
-(CX_MODEL=env-model CX_EFFORT=env-effort CX_TIER=env-tier CX_SANDBOX=ro run task)
-args_are -m env-model -c model_reasoning_effort=env-effort -c service_tier=env-tier -s read-only
+(CX_MODEL=example-model CX_EFFORT=env-effort CX_TIER=env-tier CX_SANDBOX=ro run task)
+args_are -m example-model -c model_reasoning_effort=env-effort -c service_tier=env-tier -s read-only
 pass 'environment overrides file defaults'
 
 new_run
-(CX_MODEL=env-model run --model cli-model --effort cli-effort --tier cli-tier --sandbox ro task)
-args_are -m cli-model -c model_reasoning_effort=cli-effort -c service_tier=cli-tier -s read-only
+(CX_MODEL='<model>' run --model example-model --effort cli-effort --tier cli-tier --sandbox ro task)
+args_are -m example-model -c model_reasoning_effort=cli-effort -c service_tier=cli-tier -s read-only
 pass 'wrapper CLI options override environment and file defaults'
 
 new_run
-(CX_MODEL=env-model CX_SANDBOX=yolo run task -- -m native -c model_reasoning_effort=native-effort -c service_tier=native-tier -s read-only)
-args_are -m native -c model_reasoning_effort=native-effort -c service_tier=native-tier -s read-only
+(CX_MODEL='<model>' CX_SANDBOX=yolo run task -- -m example-model -c model_reasoning_effort=native-effort -c service_tier=native-tier -s read-only)
+args_are -m example-model -c model_reasoning_effort=native-effort -c service_tier=native-tier -s read-only
 cat > "$expected" <<'WARNINGS'
 cxe: native -m present; ignoring CX_MODEL from environment
 cxe: native -c model_reasoning_effort present; ignoring CX_EFFORT from defaults file
@@ -105,7 +105,7 @@ conflict_is() {
     test ! -s "$stdout" && test ! -e "$out" && test "$(wc -l < "$fake/calls")" = "$before" ||
         fail 'conflict printed argv, created artifacts, or started codex'
 }
-conflict_is --model -m --model local task -- -mnative
+conflict_is --model -m --model '<model>' task -- -mexample-model
 conflict_is --effort '-c model_reasoning_effort' --effort local task -- '-cmodel_reasoning_effort="native"'
 conflict_is --fast '-c service_tier' --fast task -- -c service_tier=native
 conflict_is '--sandbox ro' --sandbox --sandbox ro task -- --sandbox=read-only
@@ -117,26 +117,26 @@ pass 'same-category CLI and native settings fail before argv or artifacts, even 
 for native in --dangerously-bypass-approvals-and-sandbox --approve-for-me --full-auto --yolo; do
     new_run
     run task -- "$native"
-    args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier "$native"
+    args_are -m '<model>' -c model_reasoning_effort=file-effort -c service_tier=file-tier "$native"
     printf 'cxe: native %s present; ignoring CX_SANDBOX from defaults file\n' "$native" > "$expected"
     sed -n '/^cxe: native /p' "$stderr" | cmp "$expected" - || fail "wrong override notice for $native"
 done
 new_run
 run --sandbox ro task -- --dangerously-bypass-hook-trust
-args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier -s read-only --dangerously-bypass-hook-trust
+args_are -m '<model>' -c model_reasoning_effort=file-effort -c service_tier=file-tier -s read-only --dangerously-bypass-hook-trust
 pass 'sandbox aliases override sandbox defaults and hook trust stays independent'
 
 new_run
-run task -- --model=joined --config=model_reasoning_effort=j -cservice_tier=j --sandbox=read-only
-args_are --model=joined --config=model_reasoning_effort=j -cservice_tier=j --sandbox=read-only
+run task -- --model=example-model --config=model_reasoning_effort=j -cservice_tier=j --sandbox=read-only
+args_are --model=example-model --config=model_reasoning_effort=j -cservice_tier=j --sandbox=read-only
 new_run
-run task -- -mjoined -cmodel_reasoning_effort=j -c=service_tier=j -sread-only
-args_are -mjoined -cmodel_reasoning_effort=j -c=service_tier=j -sread-only
+run task -- -mexample-model -cmodel_reasoning_effort=j -c=service_tier=j -sread-only
+args_are -mexample-model -cmodel_reasoning_effort=j -c=service_tier=j -sread-only
 pass 'attached short and long native options keep their argument boundaries'
 
 new_run
-run task -- -c 'model="native"' --config='approval_policy="never"'
-args_are -c model_reasoning_effort=file-effort -c service_tier=file-tier -c 'model="native"' --config='approval_policy="never"'
+run task -- -c 'model="example-model"' --config='approval_policy="never"'
+args_are -c model_reasoning_effort=file-effort -c service_tier=file-tier -c 'model="example-model"' --config='approval_policy="never"'
 printf '%s\n' CX_SANDBOX=yolo > "$HOME/.config/cx/defaults.env"
 new_run
 run task -- -c 'sandbox_mode="read-only"'
@@ -159,10 +159,10 @@ cmp "$expected" "$stderr" || fail 'expected one environment override notice for 
 pass 'native --yolo suppresses an environment sandbox setting once'
 
 new_run
-run -m keep --sandbox ro task -- --add-dir -mx -C -syolo -i -mn -p -sn -o fake-output \
+run -m example-model --sandbox ro task -- --add-dir -mx -C -syolo -i -mn -p -sn -o fake-output \
     --output-schema -mn --color -sn --enable -mn --disable -sn --local-provider -mn \
     --remote -sn --remote-auth-token-env -mn --thread-source -sn --cyber-access-program -mn
-args_are -m keep -s read-only --add-dir -mx -C -syolo -i -mn -p -sn -o fake-output \
+args_are -m example-model -s read-only --add-dir -mx -C -syolo -i -mn -p -sn -o fake-output \
     --output-schema -mn --color -sn --enable -mn --disable -sn --local-provider -mn \
     --remote -sn --remote-auth-token-env -mn --thread-source -sn --cyber-access-program -mn
 pass 'known native options consume their values before category scanning'
