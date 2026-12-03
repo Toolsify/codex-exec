@@ -286,20 +286,40 @@ test "$code" -ge 64 && test "$(wc -l < "$fake/calls")" = "$before" || fail 'arti
 test "$(cat "$HOME/untouched")" = 'keep this' || fail 'followed an existing artifact symlink'
 pass 'existing artifact links cannot redirect prompt writes'
 
-for sig in TERM INT; do
-    case "$sig" in TERM) code=143 ;; INT) code=130 ;; esac
+signal_test() {
+    for pid_file in ready signal pid gc.pid; do
+        test ! -e "$fake/$pid_file" || unlink "$fake/$pid_file"
+    done
+    /usr/bin/perl "$(dirname "$0")/signal.pl" "$1" "$2" "$cxe" "$out" "$3"
+}
+
+for sig in TERM INT HUP QUIT; do
+    wait_mode=child
+    case "$sig" in
+        TERM) code=143 ;;
+        INT) code=130 ;;
+        HUP) code=129; wait_mode=grandchild ;;
+        QUIT) code=131 ;;
+    esac
     new_run
-    rm -f "$fake/signal" "$fake/pid"
-    FAKE_WAIT=1 /usr/bin/perl "$(dirname "$0")/signal.pl" child "$sig" "$cxe" "$out" || fail "signal $sig"
+    (FAKE_WAIT=$wait_mode signal_test child "$sig" "$code") || fail "signal $sig"
     test "$(cat "$fake/signal")" = "$sig" || fail "fake codex did not receive $sig"
     test "$(cat "$out/exit.code")" = "$code" || fail "exit.code after $sig"
-    pass "SIG$sig reaches and terminates codex, preserving status $code"
+    if test "$sig" = HUP; then
+        pass 'SIGHUP terminates codex and its grandchild with exit.code 129'
+    else
+        pass "SIG$sig reaches and terminates codex, preserving status $code"
+    fi
 
     new_run
     before=$(wc -l < "$fake/calls")
-    /usr/bin/perl "$(dirname "$0")/signal.pl" stdin "$sig" "$cxe" "$out" || fail "signal $sig while awaiting input"
+    signal_test stdin "$sig" "$code" || fail "signal $sig while awaiting input"
     test "$(cat "$out/exit.code")" = "$code" || fail "exit.code after $sig while awaiting input"
     test "$(wc -l < "$fake/calls")" = "$before" || fail 'codex started on interrupted stdin'
     pass "SIG$sig during stdin capture records $code without starting codex"
 done
+new_run
+(FAKE_WAIT=stubborn signal_test child TERM 137) || fail 'stubborn process group'
+test "$(cat "$out/exit.code")" = 137 || fail 'exit.code after escalating to KILL'
+pass 'a stubborn codex and grandchild are killed together after two seconds with exit.code 137'
 echo "# $count command-level checks passed"

@@ -7,6 +7,10 @@ use File::Path qw(make_path);
 use File::Spec;
 use POSIX qw(:signal_h :sys_wait_h setpgid strftime _exit);
 
+my @cancel_signals = qw(HUP INT QUIT TERM);
+my %cancel_code = (HUP => 128 + SIGHUP, INT => 128 + SIGINT,
+                   QUIT => 128 + SIGQUIT, TERM => 128 + SIGTERM);
+
 sub usage_error {
     print STDERR "cxe: $_[0]\n";
     exit 64;
@@ -160,19 +164,27 @@ sub save_task {
 }
 
 sub run_child {
-    my ($cmd, $cwd, $files) = @_;
+    my ($cmd, $cwd, $files, $pending_signal) = @_;
     # Neither side may handle cancellation until the child has its own group.
-    my $signals = POSIX::SigSet->new(SIGINT, SIGTERM);
+    my $signals = POSIX::SigSet->new(SIGHUP, SIGINT, SIGQUIT, SIGTERM);
     my $previous = POSIX::SigSet->new;
     sigprocmask(SIG_BLOCK, $signals, $previous) or die "block signals: $!\n";
+    if ($$pending_signal) {
+        sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
+        return $cancel_code{$$pending_signal};
+    }
     my $pid = fork;
-    defined $pid or die "fork: $!\n";
+    if (!defined $pid) {
+        my $error = $!;
+        sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
+        die "fork: $error\n";
+    }
     if (!$pid) {
         open my $diagnostic, '>&', \*STDERR or do { warn "cxe: duplicate stderr: $!\n"; _exit(74) };
         my $code = 74;
         eval {
             setpgid(0, 0) or die "setpgid: $!\n";
-            $SIG{INT} = $SIG{TERM} = 'DEFAULT';
+            @SIG{@cancel_signals} = ('DEFAULT') x @cancel_signals;
             sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
             chdir $cwd or die "chdir $cwd: $!\n";
             open STDIN, '<&', $files->{'task.md'} or die "redirect stdin: $!\n";
@@ -191,10 +203,10 @@ sub run_child {
     my $interrupted;
     my $forward = sub {
         kill $_[0], -$pid;
-        alarm 2 unless $interrupted++;
+        alarm 2 unless $interrupted;
+        $interrupted //= $_[0];
     };
-    local $SIG{INT} = $forward;
-    local $SIG{TERM} = $forward;
+    local @SIG{@cancel_signals} = ($forward) x @cancel_signals;
     local $SIG{ALRM} = sub { kill 'KILL', -$pid };
     sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
     my $waited;
@@ -203,7 +215,8 @@ sub run_child {
     alarm 0;
     kill 'KILL', -$pid if $interrupted; # Reap a stubborn descendant's group too.
     $waited == $pid or die "wait for codex: $!\n";
-    return WIFSIGNALED($status) ? 128 + WTERMSIG($status) : WEXITSTATUS($status);
+    return 128 + WTERMSIG($status) if WIFSIGNALED($status);
+    return $interrupted ? $cancel_code{$interrupted} : WEXITSTATUS($status);
 }
 
 sub main {
@@ -250,25 +263,34 @@ sub main {
     if ($opt->{dry}) { print $listing; return 0 }
     usage_error("working directory must be a directory: $cwd") unless -d $cwd;
 
+    # Keep a non-throwing handler in scope while reserving and finalizing artifacts.
+    my $pending_signal;
+    my $record_signal = sub { $pending_signal //= $_[0] };
+    local @SIG{@cancel_signals} = ($record_signal) x @cancel_signals;
     my $mask = umask 0077;
     my $files = reserve_outputs($dir);
     umask $mask;
     my $code = 74;
     my $ok = eval {
-        my $cancel = sub {
-            $code = $_[0] eq 'TERM' ? 143 : 130;
-            die "interrupted by SIG$_[0]\n";
-        };
-        local $SIG{INT} = $cancel;
-        local $SIG{TERM} = $cancel;
-        print STDERR "cxe: out-dir: $dir\n";
-        print {$files->{'cmd.txt'}} $listing or die "write cmd.txt: $!\n";
-        close $files->{'cmd.txt'} or die "close cmd.txt: $!\n";
-        save_task($files->{'task.md'}, $words, $opt->{file});
-        $code = run_child(\@cmd, $cwd, $files);
+        {
+            my $cancel = sub {
+                $record_signal->(@_);
+                die "interrupted by SIG$pending_signal\n";
+            };
+            local @SIG{@cancel_signals} = ($cancel) x @cancel_signals;
+            print STDERR "cxe: out-dir: $dir\n";
+            die "interrupted by SIG$pending_signal\n" if $pending_signal;
+            print {$files->{'cmd.txt'}} $listing or die "write cmd.txt: $!\n";
+            close $files->{'cmd.txt'} or die "close cmd.txt: $!\n";
+            save_task($files->{'task.md'}, $words, $opt->{file});
+        }
+        $code = run_child(\@cmd, $cwd, $files, \$pending_signal);
         1;
     };
-    warn "cxe: $@" unless $ok;
+    if (!$ok) {
+        warn "cxe: $@";
+        $code = $cancel_code{$pending_signal} if $pending_signal;
+    }
     # codex may atomically replace the original last.txt under its own umask.
     my $last;
     my $secured = eval {
