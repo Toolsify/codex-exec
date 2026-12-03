@@ -57,7 +57,7 @@ run --fast --sandbox ws task
 args_are -c service_tier=fast -s workspace-write
 pass 'default tier, fast shorthand and workspace sandbox mapping'
 
-mkdir -p "$HOME/.config/cxe"
+mkdir -p "$HOME/.config/cx"
 cat > "$HOME/.config/cx/defaults.env" <<'CONFIG'
 # personal defaults
 
@@ -84,24 +84,79 @@ pass 'wrapper CLI options override environment and file defaults'
 new_run
 (CX_MODEL=env-model CX_SANDBOX=yolo run task -- -m native -c model_reasoning_effort=native-effort -c service_tier=native-tier -s read-only)
 args_are -m native -c model_reasoning_effort=native-effort -c service_tier=native-tier -s read-only
-pass 'native options override environment and file defaults'
+cat > "$expected" <<'WARNINGS'
+cxe: native -m present; ignoring CX_MODEL from environment
+cxe: native -c model_reasoning_effort present; ignoring CX_EFFORT from defaults file
+cxe: native -c service_tier present; ignoring CX_TIER from defaults file
+cxe: native -s present; ignoring CX_SANDBOX from environment
+WARNINGS
+sed -n '/^cxe: native /p' "$stderr" | cmp "$expected" - || fail 'expected one native override notice per setting'
+pass 'native options override environment and file defaults with one notice per setting'
+
+conflict_is() {
+    cli_label=$1
+    native_label=$2
+    shift 2
+    new_run
+    before=$(wc -l < "$fake/calls")
+    status_is 64 run "$@"
+    printf 'cxe: conflict: %s (command line) vs %s (native after --)\n' "$cli_label" "$native_label" > "$expected"
+    cmp "$expected" "$stderr" || fail 'conflict did not name both sources'
+    test ! -s "$stdout" && test ! -e "$out" && test "$(wc -l < "$fake/calls")" = "$before" ||
+        fail 'conflict printed argv, created artifacts, or started codex'
+}
+conflict_is --model -m --model local task -- -mnative
+conflict_is --effort '-c model_reasoning_effort' --effort local task -- '-cmodel_reasoning_effort="native"'
+conflict_is --fast '-c service_tier' --fast task -- -c service_tier=native
+conflict_is '--sandbox ro' --sandbox --sandbox ro task -- --sandbox=read-only
+conflict_is '--sandbox ro' --dangerously-bypass-approvals-and-sandbox \
+    --dry-run --sandbox ro t -- --dangerously-bypass-approvals-and-sandbox
+pass 'same-category CLI and native settings fail before argv or artifacts, even on dry-run'
 
 for native in --dangerously-bypass-approvals-and-sandbox --approve-for-me --full-auto; do
     new_run
-    run --model local --effort local --fast --sandbox ws task -- --model native -c model_reasoning_effort=n -c service_tier=n "$native"
-    args_are --model native -c model_reasoning_effort=n -c service_tier=n "$native"
+    run task -- "$native"
+    args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier "$native"
 done
 new_run
-run --sandbox yolo task -- --sandbox read-only
-args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier --sandbox read-only
-pass 'same-category native options suppress wrapper options, including sandbox aliases'
+run --sandbox ro task -- --dangerously-bypass-hook-trust
+args_are -m file-model -c model_reasoning_effort=file-effort -c service_tier=file-tier -s read-only --dangerously-bypass-hook-trust
+pass 'sandbox aliases override sandbox defaults and hook trust stays independent'
 
 new_run
-run --model cli --effort cli --tier cli --sandbox yolo task -- --model=joined --config=model_reasoning_effort=j -cservice_tier=j --sandbox=read-only
+run task -- --model=joined --config=model_reasoning_effort=j -cservice_tier=j --sandbox=read-only
 args_are --model=joined --config=model_reasoning_effort=j -cservice_tier=j --sandbox=read-only
-pass 'attached native model, config and sandbox values keep their argument boundaries'
+new_run
+run task -- -mjoined -cmodel_reasoning_effort=j -c=service_tier=j -sread-only
+args_are -mjoined -cmodel_reasoning_effort=j -c=service_tier=j -sread-only
+pass 'attached short and long native options keep their argument boundaries'
 
-rm "$HOME/.config/cx/defaults.env"
+new_run
+run task -- -c 'model="native"' --config='approval_policy="never"'
+args_are -c model_reasoning_effort=file-effort -c service_tier=file-tier -c 'model="native"' --config='approval_policy="never"'
+printf '%s\n' CX_SANDBOX=yolo > "$HOME/.config/cx/defaults.env"
+new_run
+run task -- -c 'sandbox_mode="read-only"'
+args_are -c 'sandbox_mode="read-only"'
+grep -Fxq 'cxe: native -c sandbox_mode present; ignoring CX_SANDBOX from defaults file' "$stderr" ||
+    fail 'native sandbox_mode did not explain suppressing default yolo'
+pass 'TOML model, approval policy and sandbox mode are categorized before applying defaults'
+
+new_run
+(CX_SANDBOX= run task)
+args_are
+pass 'empty CX_SANDBOX masks the file default'
+
+new_run
+run -m keep --sandbox ro task -- --add-dir -mx -C -syolo -i -mn -p -sn -o fake-output \
+    --output-schema -mn --color -sn --enable -mn --disable -sn --local-provider -mn \
+    --remote -sn --remote-auth-token-env -mn --thread-source -sn --cyber-access-program -mn
+args_are -m keep -s read-only --add-dir -mx -C -syolo -i -mn -p -sn -o fake-output \
+    --output-schema -mn --color -sn --enable -mn --disable -sn --local-provider -mn \
+    --remote -sn --remote-auth-token-env -mn --thread-source -sn --cyber-access-program -mn
+pass 'known native options consume their values before category scanning'
+
+unlink "$HOME/.config/cx/defaults.env"
 cfg="$HOME/custom defaults"
 cat > "$cfg" <<'CONFIG'
 CX_MODEL=$(touch SENTINEL)

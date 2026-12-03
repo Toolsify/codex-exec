@@ -13,7 +13,7 @@ sub usage_error {
 }
 
 sub parse_args {
-    my (@head, @native, @words, %opt);
+    my (@head, @native, @words, %opt, %cli);
     while (@_) {
         my $arg = shift;
         if ($arg eq '--') { @native = @_; last }
@@ -28,9 +28,12 @@ sub parse_args {
         my $arg = shift @head;
         if (exists $options{$arg}) {
             usage_error("missing value for $arg") unless @head;
-            $opt{$options{$arg}} = shift @head;
+            my $name = $options{$arg};
+            $opt{$name} = shift @head;
+            $cli{$name} = $arg;
         } elsif ($arg eq '--fast') {
             $opt{tier} = 'fast';
+            $cli{tier} = $arg;
         } elsif ($arg eq '--dry-run') {
             $opt{dry} = 1;
         } elsif ($arg eq '-h' || $arg eq '--help') {
@@ -47,7 +50,7 @@ sub parse_args {
     for my $key (qw(cd file out)) {
         usage_error('expected a nonempty path') if defined $opt{$key} && $opt{$key} eq '';
     }
-    return (\%opt, \@words, \@native);
+    return (\%opt, \@words, \@native, \%cli);
 }
 
 sub read_defaults {
@@ -79,23 +82,40 @@ sub read_defaults {
 # goes directly to the list form of exec.
 sub native_overrides {
     my %seen;
+    # Value-taking options from codex exec --help (0.172.0).
+    my %takes_value = map { $_ => 1 } qw(
+        -c --config --enable --disable --remote --remote-auth-token-env
+        -i --image -m --model --local-provider -p --profile -s --sandbox
+        -C --cd --add-dir --thread-source --cyber-access-program
+        --output-schema --color -o --output-last-message
+    );
+    my %category = (
+        '-m' => 'model', '--model' => 'model',
+        '-s' => 'sandbox', '--sandbox' => 'sandbox',
+        '--dangerously-bypass-approvals-and-sandbox' => 'sandbox',
+        '--approve-for-me' => 'sandbox', '--full-auto' => 'sandbox',
+    );
+    my %config_category = (
+        model => 'model', model_reasoning_effort => 'effort', service_tier => 'tier',
+        sandbox_mode => 'sandbox', approval_policy => 'sandbox',
+    );
     while (@_) {
         my $arg = shift;
         last if $arg eq '--';
-        if ($arg =~ /^(?:--model(?:=|$)|-m)/) {
-            $seen{model} = 1;
-            shift if $arg eq '-m' || $arg eq '--model';
-        } elsif ($arg =~ /^(?:--sandbox(?:=|$)|-s)/) {
-            $seen{sandbox} = 1;
-            shift if $arg eq '-s' || $arg eq '--sandbox';
-        } elsif ($arg =~ /^--(?:dangerously-bypass-approvals-and-sandbox|approve-for-me|full-auto)\z/) {
-            $seen{sandbox} = 1;
-        } elsif ($arg =~ /^(?:--config(?:=|$)|-c)/) {
-            my $setting = $arg;
-            if ($arg eq '-c' || $arg eq '--config') { $setting = shift // '' }
-            else { $setting =~ s/^(?:--config=|-c=?)// }
-            $seen{effort} = 1 if $setting =~ /^\s*model_reasoning_effort\s*=/;
-            $seen{tier} = 1 if $setting =~ /^\s*service_tier\s*=/;
+        my ($flag, $value) = ($arg, undef);
+        if ($arg =~ /\A(--[^=]+)=(.*)\z/s) {
+            ($flag, $value) = ($1, $2);
+        } elsif ($arg =~ /\A(-[cimopsC])(.+)\z/s) {
+            ($flag, $value) = ($1, $2);
+            $value =~ s/\A=//;
+        }
+        $value = shift if $takes_value{$flag} && !defined $value;
+        if (my $name = $category{$flag}) {
+            $seen{$name} //= $flag;
+        } elsif (($flag eq '-c' || $flag eq '--config') &&
+                 defined $value && $value =~ /\A\s*(\w+)\s*=/) {
+            my $key = $1;
+            $seen{$config_category{$key}} //= "$flag $key" if exists $config_category{$key};
         }
     }
     return %seen;
@@ -187,15 +207,28 @@ sub run_child {
 }
 
 sub main {
-    my ($opt, $words, $native) = parse_args(@ARGV);
+    my ($opt, $words, $native, $cli) = parse_args(@ARGV);
     my $home = $ENV{HOME} // (getpwuid($<))[7];
+    my %native_option = native_overrides(@$native);
+    my @settings = qw(model effort tier sandbox out_root);
+    for my $name (@settings) {
+        next unless exists $cli->{$name} && exists $native_option{$name};
+        my $option = $cli->{$name};
+        $option .= " $opt->{$name}" if $name eq 'sandbox' && $opt->{$name} =~ /\A(?:ro|ws|yolo)\z/;
+        usage_error("conflict: $option (command line) vs $native_option{$name} (native after --)");
+    }
     my $file = read_defaults($home);
-    my %seen = native_overrides(@$native);
-    for my $name (qw(model effort tier sandbox out_root)) {
+    for my $name (@settings) {
+        next if exists $cli->{$name};
         my $key = 'CX_' . uc($name);
+        my $source = exists $ENV{$key} ? 'environment' : 'defaults file';
         my $fallback = $ENV{$key} // $file->{$key};
-        $opt->{$name} //= $fallback if defined $fallback && length $fallback;
-        delete $opt->{$name} if $seen{$name};
+        next unless defined $fallback && length $fallback;
+        if (my $option = $native_option{$name}) {
+            warn "cxe: native $option present; ignoring $key from $source\n";
+        } else {
+            $opt->{$name} = $fallback;
+        }
     }
     my $root = $opt->{out_root} // "$home/.cache/cx/runs";
     my $stamp = strftime('%Y%m%d-%H%M%S', localtime);
