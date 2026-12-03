@@ -45,6 +45,23 @@ printf '%s\n' '审查重试逻辑' | cxe --sandbox ro
 
 该命令启动一次后台 Bash 任务。运行成功后，Claude 审查改动。正文中含有 Claude Code 模板变量时，请用 `--task-file` 保留原文。
 
+## 流水线 Skill
+
+用 `/cxe:cxe` 一次启动任务，并在任务完成后让 Claude 审查 diff。需要书面 brief、按明确标准验收、以及推送前单独审批时，使用三个流水线 Skill。
+
+```text
+请求 → /cxe:task-run → 运行产物 → /cxe:task-accept
+PASS → /cxe:task-publish → 用户明确放行 → 推送 → 核对远端
+```
+
+- `/cxe:task-run <请求>` 记录基线、编写 brief，并通过一次后台 Bash 调用启动 Codex。交接时提供实际运行目录、退出码及末条消息的摘要。
+- `/cxe:task-accept` 对照基线检查候选结果，并独立验证 brief 中的验收标准。结论为 `PASS`、`NEEDS_FIX` 或 `BLOCKED`。范围内的问题最多交给 Codex 补修一轮，使用新的运行目录。Claude 负责审查，Codex 负责实现。
+- `/cxe:task-publish` 只能手动调用。它核对已验收的提交和远端，然后给出发布请求，注明候选提交、远端、完整目标 ref、预期的远端旧 SHA、提交列表，以及已知的 CI 或部署触发条件。用户明确批准这份请求后，才执行普通的快进推送。推送后核对目标 SHA，CI 状态在可查时单独报告。
+
+各项外部操作都要分别取得明确放行，包括推送、强制推送、改写历史、安装或更新插件或 marketplace，以及线上变更。验收通过或计划中的描述都不构成授权。强制推送、改写历史、插件相关操作和线上变更需要另走流程。若保护分支要求 PR，则按需分别授权创建 PR、合并和部署。
+
+第一版只包含 Skill，没有 Workflow、常驻 runner、hooks 或 Actions。Workflow subagent 不适合托管耗时 20–30 分钟的 Codex 任务。后台通知只提醒你检查运行状态。确认完成需同时满足 `cxe` 已退出、`exit.code` 为 `0`、`last.txt` 非空，并且 `events.jsonl` 内有 `turn.completed`。
+
 ## 选项
 
 | 选项 | 效果 |
@@ -54,11 +71,13 @@ printf '%s\n' '审查重试逻辑' | cxe --sandbox ro
 | `--tier TIER`、`--fast` | 原样传递 `-c service_tier=TIER`，包括 `default`。`--fast` 传递 `fast`。 |
 | `--sandbox yolo\|ws\|ro` | 分别传递 `--dangerously-bypass-approvals-and-sandbox`、`-s workspace-write` 或 `-s read-only`。 |
 | `-C, --cd DIR` | 在 `DIR` 下运行 Codex，并通过 `-C` 传递该目录。 |
-| `--out-dir DIR` | 设置产物目录。 |
+| `--out-dir DIR` | 设置产物目录。使用新路径或空目录，或将现有非空目录的权限设为 `0700`。`cxe` 会将空目录的权限设为 `0700`，以保护正文。 |
 | `--task-file FILE`、位置文字或 stdin | 三选一。包装器用一个空格连接位置文字，逐字节保留文件或 stdin。空正文或仅含空格、Tab、CR 和 LF 的正文退出 64。 |
 | `-- 原生参数…` | 原样保序传递参数，放在指定 stdin 的末尾 `-` 之前。 |
 | `--dry-run` | 逐行打印参数并退出，不创建产物或启动 Codex。 |
 | `-h, --help` | 显示用法。 |
+
+在 Git 仓库之外，`cxe` 会自动添加 `--skip-git-repo-check`，并在 stderr 打印提示。如果已经在 `--` 之后传入该参数，则不再添加或提示。它从 `--cd` 指定的目录（未指定时用当前目录）逐级向上查找 `.git` 目录或文件。`--dry-run` 输出和 `cmd.txt` 都会显示最终参数。这个参数只跳过 Codex 的仓库信任检查，沙箱模式仍由 `--sandbox` 决定。非 Git 目录没有 Git diff，验收时可使用基线文件清单和校验和。
 
 ## 默认值与优先级
 
@@ -86,6 +105,8 @@ printf '%s\n' '审查重试逻辑' | cxe --sandbox ro
 | `exit.code` | 包装器的数字退出码。 |
 
 运行目录权限为 `0700`，文件权限为 `0600`。存在同名保留产物时，运行会停止。包装器在 stderr 报告目录和退出码。stdout 是终端时，还会在 stdout 打印末条消息。
+
+报告非零运行退出码（包括取消）后，`cxe` 会将 `stderr.log` 末尾最多 10 行、2048 字节的内容输出到 stderr。它会替换不安全的字符，标记截断，并在日志为空或不可读时提示查看 `events.jsonl`。
 
 ## 信号与退出码
 
@@ -152,7 +173,7 @@ Tier 探测使用 Codex CLI 0.172.0 和 `gpt-6.2-sol`。
 | `default` | 已接受。 |
 | `ultrafast` | 请求流程接受。客户端为 `gpt-6.2-sol` 省略了该 tier。 |
 
-**未用真实客户端验证。** `default` 能否覆盖全局 `fast` 设置、`/cxe:cxe` 的真实交互，以及插件的 `bin/` 目录是否在普通和后台 Bash 调用的 PATH 中。
+**未用真实客户端验证。** `default` 能否覆盖全局 `fast` 设置、`/cxe:cxe` 和流水线 Skill 的交互，以及插件的 `bin/` 目录是否在普通和后台 Bash 调用的 PATH 中。
 
 ## 许可证
 

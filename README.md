@@ -45,6 +45,23 @@ Invoke the plugin manually in Claude Code.
 
 The command starts one background Bash task. After a successful run, Claude reviews the changes. Use `--task-file` to preserve text that contains Claude Code template variables.
 
+## Pipeline skills
+
+Use `/cxe:cxe` to start one task and have Claude review its diff when it finishes. Use the three pipeline skills when you want a written brief, acceptance against explicit criteria, and a separate approval step before pushing.
+
+```text
+Request → /cxe:task-run → run artifacts → /cxe:task-accept
+PASS → /cxe:task-publish → explicit user approval → push → verify remote
+```
+
+- `/cxe:task-run <request>` captures a baseline, writes a brief, and starts Codex once in a background Bash call. It hands off the actual run directory, exit code, and a summary of the last message.
+- `/cxe:task-accept` compares the candidate with the baseline and independently checks the brief's acceptance criteria. It reports `PASS`, `NEEDS_FIX`, or `BLOCKED`. A fix within scope can go back to Codex once in a new run. Claude reviews the work and leaves implementation to Codex.
+- `/cxe:task-publish` is manual only. It verifies the accepted commit and remote, then presents a publish request identifying the candidate, remote, full destination ref, expected old SHA, commits, and any known CI or deployment triggers. Only explicit approval of that request permits a regular fast-forward push. The skill verifies the destination SHA after pushing and reports CI status separately when available.
+
+Give separate explicit approval for each external action, including pushes, force-pushes, history rewrites, plugin or marketplace installation or updates, and production changes. A passing acceptance report or a plan grants no approval. Force-pushes, history rewrites, plugin changes, and production changes require a separate process. If a protected branch requires a pull request, authorize PR creation, merge, and deployment separately as needed.
+
+This first release consists of skills. It has no Workflow, persistent runner, hooks, or Actions. Workflow subagents are unsuitable for hosting 20–30 minute Codex tasks. A background notification is a reminder to check the run. Completion requires `cxe` to exit, `exit.code` to contain `0`, `last.txt` to be nonempty, and `events.jsonl` to contain `turn.completed`.
+
 ## Options
 
 | Option | Effect |
@@ -54,11 +71,13 @@ The command starts one background Bash task. After a successful run, Claude revi
 | `--tier TIER`, `--fast` | Passes `-c service_tier=TIER` as given, including `default`. `--fast` passes `fast`. |
 | `--sandbox yolo\|ws\|ro` | Passes `--dangerously-bypass-approvals-and-sandbox`, `-s workspace-write`, or `-s read-only`, respectively. |
 | `-C, --cd DIR` | Runs Codex in `DIR` and passes it via `-C`. |
-| `--out-dir DIR` | Sets the artifact directory. |
+| `--out-dir DIR` | Sets the artifact directory. Use a new path or an empty directory, or set an existing nonempty directory to mode `0700`. `cxe` sets empty directories to `0700` to keep prompts private. |
 | `--task-file FILE`, task words, or stdin | Supply one source. The wrapper joins task words with one space and preserves every byte of a file or stdin. An empty prompt or a prompt made up entirely of spaces, tabs, CR and LF exits 64. |
 | `-- native args…` | Passes the arguments as given, in order, before the final `-` that selects stdin. |
 | `--dry-run` | Prints one argument per line and exits before creating artifacts or starting Codex. |
 | `-h, --help` | Shows usage. |
+
+Outside a Git repository, `cxe` adds `--skip-git-repo-check` and prints a notice on stderr unless you already pass the flag after `--`. It looks for a `.git` directory or file from `--cd` (or the current directory) up through its ancestors. The final arguments appear in both `--dry-run` output and `cmd.txt`. The flag only skips Codex's repository trust check. `--sandbox` still controls sandbox mode. In a non-Git directory, use a baseline file list and checksums for acceptance because there is no Git diff.
 
 ## Defaults & precedence
 
@@ -86,6 +105,8 @@ Each run writes to `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`. Set `CX_OUT_ROOT` to
 | `exit.code` | The wrapper's numeric exit code. |
 
 The run directory uses mode `0700` and the files use `0600`. An existing artifact with a reserved name causes the run to stop. The wrapper reports the directory and exit code on stderr, and prints the last message on stdout when stdout is a terminal.
+
+After reporting a nonzero run status, including cancellation, `cxe` displays up to 10 lines and 2048 bytes from the end of `stderr.log` on stderr. It replaces unsafe characters, marks truncation, and points to `events.jsonl` if the log is empty or unreadable.
 
 ## Signals & exit codes
 
@@ -152,7 +173,7 @@ Tier probes used Codex CLI 0.172.0 with `gpt-6.2-sol`.
 | `default` | Accepted. |
 | `ultrafast` | Accepted by the request path. The client omitted the tier for `gpt-6.2-sol`. |
 
-**Unverified with the real clients.** Whether `default` overrides a global `fast` setting, the real `/cxe:cxe` interaction, and whether the plugin's `bin/` directory appears on PATH in both regular and background Bash calls.
+**Unverified with the real clients.** Whether `default` overrides a global `fast` setting, the `/cxe:cxe` and pipeline skill interactions, and whether the plugin's `bin/` directory appears on PATH in both regular and background Bash calls.
 
 ## License
 

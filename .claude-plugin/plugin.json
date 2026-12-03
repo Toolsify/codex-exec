@@ -1,6 +1,6 @@
 {
   "name": "cxe",
-  "description": "Run local Codex tasks in the background and review the resulting changes.",
+  "description": "Run local Codex tasks in the background with skills for briefs, acceptance, and approved pushes.",
   "author": {
     "name": "Toolsify"
   },
