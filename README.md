@@ -26,7 +26,7 @@ bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 
 原生 `-p` / `--profile` 选中的 profile 可以设置 `sandbox_mode`。`cxe` 不读取 profile，因此默认文件含 `CX_SANDBOX=yolo` 时，`-- -p safe` 仍会追加优先于 profile 的 yolo 开关。要收紧沙箱，请用 `--sandbox ro` 或 `--sandbox ws`。
 
-**产物。** 默认目录为 `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`，可用 `CX_OUT_ROOT` 改根目录。每次保存 `task.md`、`cmd.txt`、`events.jsonl`、`last.txt`、`stderr.log`、`exit.code`。目录 0700，文件 0600，已有同名产物时退出。stderr 报告目录和退出码，仅在 stdout 是 TTY 时额外显示末条消息。wrapper 向 Codex 进程组转发 INT、TERM、HUP、QUIT，等待两秒后强制结束仍在运行的进程组。若 wrapper 自身收到 SIGKILL，需手动对仍在运行的组执行 `kill -- -<pgid>`。
+**产物。** 默认目录为 `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`，可用 `CX_OUT_ROOT` 改根目录。每次保存 `task.md`、`cmd.txt`、`events.jsonl`、`last.txt`、`stderr.log`、`exit.code`。目录 0700，文件 0600，已有同名产物时退出。stderr 报告目录和退出码，仅在 stdout 是 TTY 时额外显示末条消息。wrapper 总会接管 TERM，并接管启动时未被忽略的 HUP、INT 和 QUIT。这些信号转发给 Codex 进程组，子进程两秒未退出时强制结束整组。若 wrapper 自身收到 SIGKILL，需手动对仍在运行的组执行 `kill -- -<pgid>`。
 
 **安装。** 在终端依次执行 `claude plugin marketplace add /path/to/codex-exec` 和 `claude plugin install cxe@cx-local`。本地 marketplace 的 `source` 为 `./`，源码保留在仓库根目录，修改后可在新会话加载或用 `/reload-plugins` 重载。在 Claude Code 手动输入 `/cxe:cxe 任务文字`，Codex 后台执行，Claude 审查改动。菜单里输入 `/cxe` 会高亮匹配。开发时用 `claude --plugin-dir /path/to/codex-exec` 启动，再输入 `/cxe:cxe --dry-run 测试`。需精确保留 Claude 模板变量的任务请用 `--task-file`。[Claude Code 命令与调用控制](https://code.claude.com/docs/en/skills#control-who-invokes-a-skill)
 

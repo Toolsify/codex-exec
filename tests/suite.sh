@@ -351,7 +351,7 @@ test "$(cat "$HOME/untouched")" = 'keep this' || fail 'followed an existing arti
 pass 'existing artifact links cannot redirect prompt writes'
 
 signal_test() {
-    for pid_file in ready signal pid gc.pid; do
+    for pid_file in ready signal pid gc.pid release; do
         test ! -e "$fake/$pid_file" || unlink "$fake/$pid_file"
     done
     /usr/bin/perl "$(dirname "$0")/signal.pl" "$1" "$2" "$cxe" "$out" "$3"
@@ -395,5 +395,14 @@ pass 'a clean codex exit after TERM records 143 and kills the signal-ignoring gr
 new_run
 (FAKE_WAIT=child signal_test burst TERM 143) || fail 'TERM burst during artifact finalization'
 pass 'exit.code stays complete across 100 repeated TERM runs'
+
+new_run
+(FAKE_WAIT=release FAKE_EXIT=23 signal_test nohup HUP 23) || fail 'inherited HUP ignore'
+pass 'nohup-style HUP ignore survives in wrapper and codex, preserving normal exit 23'
+
+new_run
+(FAKE_WAIT=grandchild signal_test nohup TERM 143) || fail 'TERM after inherited HUP ignore'
+test "$(cat "$fake/signal")" = TERM || fail 'nohup-style codex did not receive TERM'
+pass 'wrapper takes over even an inherited TERM ignore and cleans the process group'
 
 echo "# $count command-level checks passed"

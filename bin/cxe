@@ -7,7 +7,9 @@ use File::Path qw(make_path);
 use File::Spec;
 use POSIX qw(:signal_h :sys_wait_h setpgid strftime _exit);
 
-my @cancel_signals = qw(HUP INT QUIT TERM);
+# Preserve nohup and other inherited ignores. TERM always cancels a run.
+my @cancel_signals =
+    grep { $_ eq 'TERM' || ($SIG{$_} // '') ne 'IGNORE' } qw(HUP INT QUIT TERM);
 my %cancel_code = (HUP => 128 + SIGHUP, INT => 128 + SIGINT,
                    QUIT => 128 + SIGQUIT, TERM => 128 + SIGTERM);
 
@@ -217,8 +219,7 @@ sub run_child {
     };
     local @SIG{@cancel_signals} = ($forward) x @cancel_signals;
     local $SIG{ALRM} = sub {
-        $escalated = 1;
-        kill 'KILL', -$pid;
+        $escalated = kill 'KILL', -$pid;
     };
     sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
     my $waited;

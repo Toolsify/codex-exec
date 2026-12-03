@@ -56,6 +56,7 @@ if ($ENV{FAKE_WAIT}) {
     }
     if ($mode ne 'stubborn') {
         for my $sig (qw(INT TERM HUP QUIT)) {
+            next if ($SIG{$sig} // '') eq 'IGNORE';
             $SIG{$sig} = sub {
                 save_bytes("$log/signal", $sig);
                 exit 0 if $mode eq 'exit-cleanly';
@@ -71,6 +72,15 @@ if ($ENV{FAKE_WAIT}) {
         }
     }
     save_bytes("$log/ready", 'ready');
-    sleep 30;
+    if ($mode eq 'release') {
+        local $SIG{ALRM} = sub { die "fake codex was not released\n" };
+        alarm 5;
+        while (!-e "$log/release") {
+            select undef, undef, undef, 0.025;
+        }
+        alarm 0;
+    } else {
+        sleep 30;
+    }
 }
 exit($ENV{FAKE_EXIT} // 0);

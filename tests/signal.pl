@@ -35,6 +35,8 @@ sub launch {
     $pid = fork() // die $!;
     if (!$pid) {
         $SIG{INT} = $SIG{TERM} = $SIG{HUP} = $SIG{QUIT} = 'DEFAULT';
+        # Also inherit an ignored TERM to verify the wrapper always takes it over.
+        $SIG{HUP} = $SIG{TERM} = 'IGNORE' if $stage eq 'nohup';
         $ENV{HOME} = $home;
         close $writer;
         open STDIN, '<&', $reader or die $!;
@@ -75,13 +77,34 @@ sub await_ready {
     }
 }
 
+sub check_nohup {
+    kill 'HUP', $pid or die "send HUP to wrapper: $!\n";
+    select undef, undef, undef, 0.1;
+    if (waitpid($pid, WNOHANG) == $pid) {
+        my $status = $?;
+        $pid = undef;
+        die "wrapper exited with status $status despite inherited HUP ignore\n";
+    }
+    kill 0, $fake_pid or die "fake codex did not survive a HUP sent to wrapper\n";
+    kill 'HUP', $fake_pid or die "send HUP to fake codex: $!\n";
+    select undef, undef, undef, 0.1;
+    kill 0, $fake_pid or die "fake codex did not inherit HUP ignore\n";
+    die "fake codex handled HUP despite inherited ignore\n" if -e "$log/signal";
+}
+
 sub check_run {
     my ($home, $output, $round) = @_;
     my $writer = launch($home, $output);
     syswrite $writer, 'incomplete task' if $stage eq 'stdin';
     await_ready($output);
+    check_nohup() if $stage eq 'nohup';
     my $start = now();
-    kill $signal, $pid or die "signal wrapper: $!\n";
+    if ($stage eq 'nohup' && $signal eq 'HUP') {
+        open my $release, '>', "$log/release" or die "release fake codex: $!\n";
+        close $release or die "close release file: $!\n";
+    } else {
+        kill $signal, $pid or die "signal wrapper: $!\n";
+    }
     my $status;
     until_deadline($start + 7, sub {
         if (waitpid($pid, WNOHANG) == $pid) {
@@ -117,8 +140,9 @@ sub check_run {
 
 if ($stage eq 'burst') {
     my $rounds = 100;
-    local $SIG{ALRM} = sub { die "burst exceeded 20 seconds\n" };
-    alarm 20;
+    # Reserve the final second of the 20-second budget for END cleanup.
+    local $SIG{ALRM} = sub { die "burst reached its time limit\n" };
+    alarm 19;
     for my $round (1 .. $rounds) {
         my $home = "$ENV{HOME}/burst-$round";
         make_path("$home/fake");
