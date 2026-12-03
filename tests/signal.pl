@@ -8,6 +8,8 @@ use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 my ($stage, $signal, $cxe, $out, $expected) = @ARGV;
 my $mode = $ENV{FAKE_WAIT} // '';
 my $stubborn = $mode eq 'stubborn' || $mode eq 'stubborn-grandchild';
+my ($ignored) = $stage =~ /\Aignore-(HUP|INT|QUIT)\z/;
+$ignored = 'HUP' if $stage eq 'nohup';
 my ($pid, $fake_pid, $grandchild_pid, $log);
 
 sub now { clock_gettime(CLOCK_MONOTONIC) }
@@ -37,7 +39,7 @@ sub launch {
     if (!$pid) {
         $SIG{INT} = $SIG{TERM} = $SIG{HUP} = $SIG{QUIT} = 'DEFAULT';
         # Also inherit an ignored TERM to verify the wrapper always takes it over.
-        $SIG{HUP} = $SIG{TERM} = 'IGNORE' if $stage eq 'nohup';
+        $SIG{$ignored} = $SIG{TERM} = 'IGNORE' if defined $ignored;
         $ENV{HOME} = $home;
         close $writer;
         open STDIN, '<&', $reader or die $!;
@@ -79,19 +81,19 @@ sub await_ready {
     }
 }
 
-sub check_nohup {
-    kill 'HUP', $pid or die "send HUP to wrapper: $!\n";
+sub check_inherited_ignore {
+    kill $ignored, $pid or die "send $ignored to wrapper: $!\n";
     select undef, undef, undef, 0.1;
     if (waitpid($pid, WNOHANG) == $pid) {
         my $status = $?;
         $pid = undef;
-        die "wrapper exited with status $status despite inherited HUP ignore\n";
+        die "wrapper exited with status $status despite inherited $ignored ignore\n";
     }
-    kill 0, $fake_pid or die "fake codex did not survive a HUP sent to wrapper\n";
-    kill 'HUP', $fake_pid or die "send HUP to fake codex: $!\n";
+    kill 0, $fake_pid or die "fake codex did not survive a $ignored sent to wrapper\n";
+    kill $ignored, $fake_pid or die "send $ignored to fake codex: $!\n";
     select undef, undef, undef, 0.1;
-    kill 0, $fake_pid or die "fake codex did not inherit HUP ignore\n";
-    die "fake codex handled HUP despite inherited ignore\n" if -e "$log/signal";
+    kill 0, $fake_pid or die "fake codex did not inherit $ignored ignore\n";
+    die "fake codex handled $ignored despite inherited ignore\n" if -e "$log/signal";
 }
 
 sub check_run {
@@ -99,13 +101,19 @@ sub check_run {
     my $writer = launch($home, $output);
     syswrite $writer, 'incomplete task' if $stage eq 'stdin';
     await_ready($output);
-    check_nohup() if $stage eq 'nohup';
+    check_inherited_ignore() if defined $ignored;
     my $start = now();
-    if ($stage eq 'nohup' && $signal eq 'HUP') {
+    if (defined $ignored && $signal eq $ignored) {
         open my $release, '>', "$log/release" or die "release fake codex: $!\n";
         close $release or die "close release file: $!\n";
     } else {
         kill $signal, $pid or die "signal wrapper: $!\n";
+        if ($stage eq 'repeat') {
+            for (1 .. 2) {
+                select undef, undef, undef, 0.15;
+                kill $signal, $pid or die "repeat SIG$signal to wrapper: $!\n";
+            }
+        }
     }
     my $status;
     until_deadline($start + 7, sub {
@@ -128,8 +136,14 @@ sub check_run {
     my $died_from_term = $round && WIFSIGNALED($status) && WTERMSIG($status) == SIGTERM;
     die "unexpected wrapper status $status$after, expected exit $expected\n"
         unless $status == ($expected << 8) || $died_from_term;
-    if ($stubborn) {
+    if ($stubborn || $stage eq 'repeat') {
         die "expected about two seconds before escalation, got ${elapsed}s\n" unless $elapsed >= 1.8;
+    }
+    if ($stage eq 'repeat') {
+        open my $terms, '<', "$log/terms" or die "read TERM count: $!\n";
+        my @received = <$terms>;
+        die 'fake codex received ' . scalar(@received) . " TERMs, expected 1\n"
+            unless @received == 1 && $received[0] eq "TERM\n";
     }
     die "fake codex survived wrapper$after\n" if $fake_pid && kill 0, $fake_pid;
     if ($grandchild_pid) {

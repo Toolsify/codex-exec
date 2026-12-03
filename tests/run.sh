@@ -79,7 +79,15 @@ repo=${tests%/*}
 /usr/bin/perl "$tests/plugin.pl" "$repo"
 install_home="$HOME/install-home"
 mkdir "$install_home"
-HOME="$install_home" /bin/sh "$repo/install.sh" --dry-run >"$HOME/install.plan"
+test_install() {
+    install_home=$(cd -P "$install_home" && pwd -P)
+    case "$install_home" in
+        /tmp/cx-*/install-home|/private/tmp/cx-*/install-home) ;;
+        *) echo "Unsafe installer test HOME: $install_home" >&2; exit 1 ;;
+    esac
+    HOME="$install_home" /bin/sh "$repo/install.sh" "$@"
+}
+test_install --dry-run >"$HOME/install.plan"
 printf '%s -> %s\n' "$install_home/.local/bin/cxe" "$repo/bin/cxe" >"$HOME/install.expected"
 cmp "$HOME/install.expected" "$HOME/install.plan"
 if test -n "$(ls -A "$install_home")"; then
@@ -88,16 +96,40 @@ if test -n "$(ls -A "$install_home")"; then
 fi
 echo 'ok - installer dry-run lists only the terminal link and creates nothing'
 
-mkdir -p "$install_home/.local/bin"
+test_install >"$HOME/install.plan"
+installed="$install_home/.local/bin/cxe"
+if ! test -L "$installed" || test "$(readlink "$installed")" != "$repo/bin/cxe"; then
+    echo 'Installer did not create the expected cxe symlink.' >&2
+    exit 1
+fi
+echo 'ok - installer creates only the cxe symlink in the temporary HOME'
+
+test_install >"$HOME/install.plan"
+if ! test -L "$installed" || test "$(readlink "$installed")" != "$repo/bin/cxe"; then
+    echo 'Installer did not preserve the existing cxe symlink.' >&2
+    exit 1
+fi
+echo 'ok - installer is idempotent for its own cxe symlink'
+
+unlink "$installed"
 printf 'foreign cxe\n' >"$install_home/.local/bin/cxe"
 install_status=0
-HOME="$install_home" /bin/sh "$repo/install.sh" --dry-run 2>"$HOME/install.err" || install_status=$?
+test_install --dry-run 2>"$HOME/install.err" || install_status=$?
 if test "$install_status" -ne 73 || test "$(cat "$install_home/.local/bin/cxe")" != 'foreign cxe'; then
     cat "$HOME/install.err" >&2
     echo 'Installer dry-run did not refuse the existing foreign file.' >&2
     exit 1
 fi
 echo 'ok - installer dry-run refuses an existing foreign file with exit 73'
+
+install_status=0
+test_install 2>"$HOME/install.err" || install_status=$?
+if test "$install_status" -ne 73 || test -L "$installed" || test "$(cat "$installed")" != 'foreign cxe'; then
+    cat "$HOME/install.err" >&2
+    echo 'Installer did not refuse the existing foreign file.' >&2
+    exit 1
+fi
+echo 'ok - installer refuses an existing foreign file with exit 73'
 
 /bin/sh "$tests/suite.sh" "$tests/../bin/cxe" </dev/null
 

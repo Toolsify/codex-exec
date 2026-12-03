@@ -44,6 +44,7 @@ if ($ENV{FAKE_WAIT}) {
             close $reader;
             $SIG{TERM} = $SIG{HUP} = 'IGNORE'
                 if $mode eq 'exit-cleanly' || $mode eq 'stubborn-grandchild';
+            $SIG{INT} = $SIG{QUIT} = 'IGNORE' if $mode eq 'exit-cleanly';
             exec '/bin/sleep', '300' or die $!;
         }
         close $writer;
@@ -57,6 +58,12 @@ if ($ENV{FAKE_WAIT}) {
     }
     if ($stubborn) {
         $SIG{INT} = $SIG{TERM} = 'IGNORE';
+    } elsif ($mode eq 'count-term') {
+        $SIG{TERM} = sub {
+            open my $terms, '>>', "$log/terms" or die "open TERM count: $!";
+            print {$terms} "TERM\n";
+            close $terms or die "close TERM count: $!";
+        };
     } else {
         for my $sig (qw(INT TERM HUP QUIT)) {
             next if ($SIG{$sig} // '') eq 'IGNORE';
@@ -82,6 +89,9 @@ if ($ENV{FAKE_WAIT}) {
             select undef, undef, undef, 0.025;
         }
         alarm 0;
+    } elsif ($mode eq 'count-term') {
+        alarm 8;
+        sleep 1 while 1;
     } else {
         sleep 30;
     }

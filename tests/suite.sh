@@ -242,7 +242,7 @@ test "$(wc -l < "$fake/calls")" = "$before" || fail 'invalid input started codex
 pass 'empty prompts and a missing task file fail with 64 without starting codex'
 
 before=$(wc -l < "$fake/calls")
-printf '   \n\t' > 'blank task'
+printf '   \n\t\r' > 'blank task'
 new_run
 status_is 64 run "$(cat 'blank task')"
 grep -Fq 'cxe: empty prompt' "$stderr" || fail 'missing whitespace-only prompt diagnostic'
@@ -256,12 +256,20 @@ status_is 64 run < 'blank task'
 test "$(wc -l < "$fake/calls")" = "$before" || fail 'whitespace-only prompts started codex'
 pass 'ASCII whitespace-only prompts are empty for all three input sources'
 
+for controls in '\013' '\014' '\013\014'; do
+    new_run
+    printf '%b' "$controls" > "$expected"
+    run < "$expected" || fail 'a VT/FF-only prompt was rejected'
+    cmp "$expected" "$fake/stdin" && cmp "$expected" "$out/task.md" || fail 'VT/FF prompt bytes changed'
+done
+pass 'VT and FF count as content and pass through byte for byte'
+
 new_run
 run ' a '
 printf %s ' a ' > "$expected"
 cmp "$expected" "$fake/stdin" && cmp "$expected" "$out/task.md" || fail 'surrounding whitespace changed'
 new_run
-/usr/bin/perl -e 'print " " x 8192, "\v", " \r\n"' > "$expected"
+/usr/bin/perl -e 'print " " x 8192, "\x0b", " \r\n"' > "$expected"
 run < "$expected"
 cmp "$expected" "$fake/stdin" && cmp "$expected" "$out/task.md" || fail 'nonempty prompt after a whitespace prefix changed'
 pass 'nonempty prompts keep their surrounding whitespace byte for byte'
@@ -351,7 +359,7 @@ test "$(cat "$HOME/untouched")" = 'keep this' || fail 'followed an existing arti
 pass 'existing artifact links cannot redirect prompt writes'
 
 signal_test() {
-    for pid_file in ready signal pid gc.pid release; do
+    for pid_file in ready signal pid gc.pid release terms; do
         test ! -e "$fake/$pid_file" || unlink "$fake/$pid_file"
     done
     /usr/bin/perl "$(dirname "$0")/signal.pl" "$1" "$2" "$cxe" "$out" "$3"
@@ -396,6 +404,22 @@ new_run
 test "$(cat "$fake/signal")" = TERM || fail 'cleanly exiting codex did not receive TERM'
 pass 'a clean codex exit after TERM records 143 and kills the signal-ignoring grandchild'
 
+for sig in HUP INT QUIT; do
+    case $sig in
+        HUP) code=129 ;;
+        INT) code=130 ;;
+        QUIT) code=131 ;;
+    esac
+    new_run
+    (FAKE_WAIT=exit-cleanly signal_test child "$sig" "$code") || fail "clean child exit after $sig"
+    test "$(cat "$fake/signal")" = "$sig" || fail "cleanly exiting codex did not receive $sig"
+    pass "a clean codex exit after $sig records $code and kills the signal-ignoring grandchild"
+done
+
+new_run
+(FAKE_WAIT=count-term signal_test repeat TERM 137) || fail 'repeated TERM cancellation'
+pass 'three spaced TERMs reach codex once, then escalation records 137'
+
 new_run
 (FAKE_WAIT=child signal_test burst TERM 143) || fail 'TERM burst during artifact finalization'
 pass 'exit.code stays complete across 100 repeated TERM runs'
@@ -408,5 +432,14 @@ new_run
 (FAKE_WAIT=grandchild signal_test nohup TERM 143) || fail 'TERM after inherited HUP ignore'
 test "$(cat "$fake/signal")" = TERM || fail 'nohup-style codex did not receive TERM'
 pass 'wrapper takes over even an inherited TERM ignore and cleans the process group'
+
+for sig in HUP INT QUIT; do
+    new_run
+    (FAKE_WAIT=release signal_test "ignore-$sig" "$sig" 0) || fail "inherited $sig ignore"
+    new_run
+    (FAKE_WAIT=grandchild signal_test "ignore-$sig" TERM 143) || fail "TERM after inherited $sig ignore"
+    test "$(cat "$fake/signal")" = TERM || fail "codex did not receive TERM with inherited $sig ignore"
+    pass "inherited $sig ignore lets the wrapper and codex exit normally, while TERM still cleans the group"
+done
 
 echo "# $count command-level checks passed"
