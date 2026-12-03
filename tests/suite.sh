@@ -39,10 +39,70 @@ args_are() {
     cmp "$expected" "$out/cmd.txt" || fail 'saved cmd.txt mismatch'
 }
 
+mkdir .git
+git_skip=--skip-git-repo-check
+git_notice='cxe: not inside a git repository; adding --skip-git-repo-check'
+
 new_run
 run 'minimal task'
 args_are
-pass 'no wrapper settings are injected by default'
+if grep -Fq "$git_notice" "$stderr"; then fail 'Git directory emitted a skip notice'; fi
+pass 'no wrapper settings are injected by default in a Git directory'
+
+mkdir -p "$HOME/non-git" "$HOME/worktree/child" 'git child'
+printf 'gitdir: elsewhere\n' > "$HOME/worktree/.git"
+new_run
+(cd "$HOME/non-git" && run task -- --add-dir 'native path')
+args_are "$git_skip" --add-dir 'native path'
+grep -Fxq "$git_notice" "$stderr" || fail 'missing non-Git notice for cwd'
+new_run
+run -C "$HOME/non-git" task
+args_are -C "$HOME/non-git" "$git_skip"
+grep -Fxq "$git_notice" "$stderr" || fail 'missing non-Git notice for -C'
+pass 'plain cwd and -C outside Git add the flag to argv and cmd.txt'
+
+new_run
+run --cd "$HOME/worktree" task
+args_are -C "$HOME/worktree"
+if grep -Fq "$git_notice" "$stderr"; then fail 'Git file emitted a skip notice'; fi
+new_run
+(cd "$HOME/worktree/child" && run task)
+args_are
+new_run
+run -C 'git child' task
+args_are -C "$HOME/work/git child"
+pass 'Git files and ancestor markers suppress the automatic flag'
+
+new_run
+run --cd "$HOME/non-git" task -- --add-dir 'native path' "$git_skip"
+args_are -C "$HOME/non-git" --add-dir 'native path' "$git_skip"
+if grep -Fq "$git_notice" "$stderr"; then fail 'explicit native flag emitted a skip notice'; fi
+new_run
+run -C "$HOME/non-git" task -- --add-dir "$git_skip"
+args_are -C "$HOME/non-git" "$git_skip" --add-dir "$git_skip"
+pass 'an explicit native flag is preserved and its spelling as an option value is ignored'
+
+new_run
+run --dry-run -C "$HOME/non-git" task
+printf '%s\n' codex exec --json -o "$out/last.txt" -C "$HOME/non-git" "$git_skip" - > "$expected"
+cmp "$expected" "$stdout" || fail 'non-Git dry-run argv mismatch'
+printf '%s\n' "$git_notice" > "$expected"
+cmp "$expected" "$stderr" || fail 'dry-run should print the non-Git notice only to stderr'
+test ! -e "$out" || fail 'non-Git dry-run created artifacts'
+pass 'non-Git dry-run stdout lists the final argv and stderr carries the notice'
+
+new_run
+for location in "$HOME/missing" "$HOME/worktree/.git"; do
+    for option in -C --cd; do
+        status_is 64 run "$option" "$location" task
+        printf 'cxe: working directory must be a directory: %s\n' "$location" > "$expected"
+        cmp "$expected" "$stderr" || fail 'wrong invalid working directory diagnostic'
+        status_is 64 run --dry-run "$option" "$location" task
+        cmp "$expected" "$stderr" || fail 'dry-run did not validate the working directory first'
+        test ! -s "$stdout" && test ! -e "$out" || fail 'invalid cwd produced argv or artifacts'
+    done
+done
+pass 'missing and non-directory cwd fail before Git detection'
 
 new_run
 run -m example-model -e unlisted --tier future --sandbox yolo task

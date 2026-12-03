@@ -1,7 +1,9 @@
 #!/usr/bin/perl
 use strict;
 use warnings;
+use Cwd qw(abs_path);
 use Fcntl qw(:DEFAULT :mode);
+use File::Basename qw(dirname);
 use File::Copy qw(copy);
 use File::Path qw(make_path);
 use File::Spec;
@@ -112,6 +114,7 @@ sub native_overrides {
         '--dangerously-bypass-approvals-and-sandbox' => 'sandbox',
         '--approve-for-me' => 'sandbox', '--full-auto' => 'sandbox',
         '--yolo' => 'sandbox', # Hidden alias, absent from codex exec --help.
+        '--skip-git-repo-check' => 'skip_git_repo_check',
     );
     my %config_category = (
         model => 'model', model_reasoning_effort => 'effort', service_tier => 'tier',
@@ -137,6 +140,18 @@ sub native_overrides {
         }
     }
     return %seen;
+}
+
+sub inside_git_repository {
+    my ($cwd) = @_;
+    my $dir = abs_path($cwd) // $cwd;
+    while (1) {
+        my $git = File::Spec->catfile($dir, '.git');
+        return 1 if -d $git || -f _;
+        my $parent = dirname($dir);
+        return 0 if $parent eq $dir;
+        $dir = $parent;
+    }
 }
 
 sub reserve_outputs {
@@ -411,10 +426,14 @@ sub main {
         push @cmd, @$args;
     }
     push @cmd, '-C', $cwd if defined $opt->{cd};
+    usage_error("working directory must be a directory: $cwd") unless -d $cwd;
+    unless ($native_option{skip_git_repo_check} || inside_git_repository($cwd)) {
+        push @cmd, '--skip-git-repo-check';
+        print STDERR "cxe: not inside a git repository; adding --skip-git-repo-check\n";
+    }
     push @cmd, @$native, '-';
     my $listing = join("\n", @cmd) . "\n";
     if ($opt->{dry}) { print $listing; return 0 }
-    usage_error("working directory must be a directory: $cwd") unless -d $cwd;
 
     my $source;
     if (defined $opt->{file}) {
