@@ -290,7 +290,18 @@ test "$#" -eq 1 && test -f "$1" || fail 'CX_OUT_ROOT ignored'
 set -- "$HOME/.cache/cx/runs"/*/task.md
 test "$#" -eq 1 && test -f "$1" || fail 'default output root ignored'
 printf '%s\n' "$1" | grep -Eq '/[0-9]{8}-[0-9]{6}-[0-9]+/task\.md$' || fail 'unexpected default run basename'
-pass 'default and environment-selected output roots'
+defaults_file=$HOME/.config/cx/defaults.env
+printf 'CX_OUT_ROOT=%s\nCX_TIER=file-tier\n' "$HOME/file root" > "$defaults_file"
+"$cxe" file-root-test >"$stdout" 2>"$stderr"
+set -- "$HOME/file root"/*/task.md
+test "$#" -eq 1 && test -f "$1" || fail 'CX_OUT_ROOT from the defaults file ignored'
+pass 'default, environment-selected and file-selected output roots'
+
+new_run
+(CX_TIER= run task)
+args_are
+unlink "$defaults_file"
+pass 'empty CX_TIER masks the file tier without appending service_tier'
 
 new_run
 mkdir "$out"

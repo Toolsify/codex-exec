@@ -5,7 +5,12 @@ tests=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
 real_home=$HOME
 test_home=$(mktemp -d /tmp/cx-tests-XXXXXXXX)
 test_home=$(cd -P "$test_home" && pwd)
-trap 'rm -rf "$test_home"' EXIT
+canary=
+cleanup() {
+    find "$test_home" -delete
+    if test -n "$canary"; then find "$canary" -delete; fi
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 export TMPDIR="$test_home/tmp"
 mkdir -p "$TMPDIR" "$test_home/bin" "$test_home/work"
@@ -36,8 +41,8 @@ snapshot() {
 }
 cd "$test_home/work"
 snapshot > "$test_home/before"
-set -- /bin/sh "$tests/suite.sh" "$tests/../bin/cxe"
 if test "$(uname -s)" = Darwin; then
+    canary=$(mktemp -d /tmp/cx-canary-XXXXXX)
     # External Codex/Claude sessions may change their own state during these tests.
     # Restrict every test and descendant even if another process is writing concurrently.
     set -- /usr/bin/sandbox-exec -D "TEST_HOME=$test_home" -p '
@@ -45,22 +50,98 @@ if test "$(uname -s)" = Darwin; then
         (allow default)
         (deny file-write*)
         (allow file-write* (subpath (param "TEST_HOME")) (literal "/dev/null"))
-    ' "$@"
+    '
     guarded=yes
 else
+    set --
     guarded=no
 fi
 result=0
-/usr/bin/env -i HOME="$test_home" TMPDIR="$TMPDIR" PATH="$test_home/bin:/usr/bin:/bin" LC_ALL=C "$@" || result=$?
+/usr/bin/env -i HOME="$test_home" TMPDIR="$TMPDIR" PATH="$test_home/bin:/usr/bin:/bin" LC_ALL=C \
+    "$@" /bin/sh -s "$tests" "$canary" <<'TESTS' || result=$?
+set -eu
+tests=$1
+canary=$2
+if test -n "$canary"; then
+    if /usr/bin/touch "$canary/probe" 2>"$HOME/canary.err" || test -e "$canary/probe"; then
+        echo 'Sandbox canary wrote outside the temporary HOME.' >&2
+        exit 1
+    fi
+    if ! grep -Eq 'Operation not permitted|Permission denied' "$HOME/canary.err"; then
+        cat "$HOME/canary.err" >&2
+        echo 'Sandbox canary did not report a permission error.' >&2
+        exit 1
+    fi
+    echo 'ok - sandbox canary denied a write outside the temporary HOME'
+fi
+
+/bin/sh "$tests/suite.sh" "$tests/../bin/cxe" </dev/null
+
+if command -v zsh >/dev/null; then
+    calls=$HOME/fake/calls
+    before=$(wc -l < "$calls")
+    PATH="$tests/../bin:$PATH" CX_OUT_ROOT="$HOME/alias-dry" \
+        zsh -fc 'alias cx=codex; cxe --dry-run t' >"$HOME/alias.argv"
+    if ! grep -Fxq codex "$HOME/alias.argv" || ! grep -Fxq exec "$HOME/alias.argv" ||
+       test "$(wc -l < "$calls")" != "$before" || test -e "$HOME/alias-dry"; then
+        echo 'cxe dry-run under zsh did not stay in the wrapper.' >&2
+        exit 1
+    fi
+    PATH="$tests/../bin:$PATH" zsh -fc 'alias cx=codex; cxe --out-dir "$1" t' zsh "$HOME/alias-live"
+    printf 'exec\0' >"$HOME/alias.expected"
+    if ! dd if="$HOME/fake/argv" bs=5 count=1 2>/dev/null | cmp -s "$HOME/alias.expected" - ||
+       test "$(wc -l < "$calls")" -ne "$((before + 1))"; then
+        echo 'cxe under zsh did not start the fake CLI exactly once with exec.' >&2
+        exit 1
+    fi
+    echo 'ok - zsh alias cx=codex leaves cxe dry-run and fake exec intact'
+else
+    echo 'ok - zsh alias check # SKIP zsh is unavailable'
+fi
+TESTS
+
+if test "$result" -eq 0; then
+    if PATH=/usr/bin:/bin command -v script >/dev/null; then
+        tty_out=$test_home/tty
+        tty_log=$test_home/tty.log
+        if test "$guarded" = yes; then
+            # Allocate the device before entering Seatbelt. The wrapper and fake CLI stay confined.
+            /usr/bin/env -i HOME="$test_home" TMPDIR="$TMPDIR" PATH="$test_home/bin:/usr/bin:/bin" LC_ALL=C \
+                /usr/bin/script -q /dev/null "$@" "$tests/../bin/cxe" --out-dir "$tty_out" task \
+                </dev/null >"$tty_log" 2>&1 || result=$?
+        else
+            /usr/bin/env -i HOME="$test_home" TMPDIR="$TMPDIR" PATH="$test_home/bin:/usr/bin:/bin" LC_ALL=C \
+                CXE_TEST_BIN="$tests/../bin/cxe" CXE_TEST_OUT="$tty_out" \
+                script -q -e -c 'exec "$CXE_TEST_BIN" --out-dir "$CXE_TEST_OUT" task' /dev/null \
+                </dev/null >"$tty_log" 2>&1 || result=$?
+        fi
+        if test "$result" -eq 0 && grep -Fq 'fake answer' "$tty_log" &&
+           test -f "$tty_out/exit.code" && test "$(cat "$tty_out/exit.code")" = 0; then
+            echo 'ok - TTY displays the last message'
+        else
+            cat "$tty_log" >&2
+            echo 'TTY did not display the last message of a successful run.' >&2
+            result=1
+        fi
+    else
+        echo 'ok - TTY check # SKIP script(1) is unavailable'
+    fi
+fi
+
 snapshot > "$test_home/after"
+changed=
 if ! cmp -s "$test_home/before" "$test_home/after"; then
     changed=$(awk 'NR==FNR { first[$1]=$2; next } first[$1]!=$2 { print $1 }' "$test_home/before" "$test_home/after" | xargs)
-    if test "$guarded" = yes; then
-        echo "# Concurrent writes in $changed (test processes were write-confined to temporary HOME)." >&2
-    else
-        echo "Protected directory metadata changed during tests: $changed" >&2
+    echo "# Protected HOME directory metadata changed during tests: $changed"
+    if test "$guarded" = no; then
         result=1
     fi
 fi
-if test "$result" -eq 0; then echo 'ok - protected HOME directory snapshots checked'; fi
+if test "$result" -eq 0; then
+    if test -n "$changed"; then
+        echo 'ok - sandbox confined test writes; snapshot differences listed above are host-side concurrent writes'
+    else
+        echo 'ok - protected HOME directory snapshots match'
+    fi
+fi
 exit "$result"
