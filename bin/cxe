@@ -213,9 +213,13 @@ sub run_child {
     setpgid($pid, $pid); # The child also calls setpgid before exec.
     my ($interrupted, $escalated);
     my $forward = sub {
-        kill $_[0], -$pid;
-        alarm 2 unless $interrupted;
-        $interrupted //= $_[0];
+        my ($signal) = @_;
+        my $first = !defined $interrupted;
+        $interrupted //= $signal;
+        # Drop repeats in the kernel. Other cancellation signals and the timer stay active.
+        $SIG{$signal} = 'IGNORE';
+        kill $signal, -$pid;
+        alarm 2 if $first;
     };
     my ($waited, $status);
     {
