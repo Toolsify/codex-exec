@@ -36,12 +36,13 @@ if ($ENV{FAKE_WAIT}) {
     $SIG{INT} = $SIG{TERM} = 'IGNORE' if $mode eq 'stubborn';
     save_bytes("$log/pid", $$);
     my $grandchild;
-    if ($mode eq 'grandchild' || $mode eq 'stubborn') {
+    if ($mode eq 'grandchild' || $mode eq 'stubborn' || $mode eq 'exit-cleanly') {
         # The pipe writer is close-on-exec, so readiness means sleep inherited the group.
         pipe my $reader, my $writer or die $!;
         $grandchild = fork() // die $!;
         if (!$grandchild) {
             close $reader;
+            $SIG{TERM} = $SIG{HUP} = 'IGNORE' if $mode ne 'grandchild';
             exec '/bin/sleep', '300' or die $!;
         }
         close $writer;
@@ -57,6 +58,7 @@ if ($ENV{FAKE_WAIT}) {
         for my $sig (qw(INT TERM HUP QUIT)) {
             $SIG{$sig} = sub {
                 save_bytes("$log/signal", $sig);
+                exit 0 if $mode eq 'exit-cleanly';
                 if ($grandchild) {
                     local $SIG{ALRM} = sub { die "fake grandchild did not exit\n" };
                     alarm 6;

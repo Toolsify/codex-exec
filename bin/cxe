@@ -209,20 +209,26 @@ sub run_child {
         _exit($code);
     }
     setpgid($pid, $pid); # The child also calls setpgid before exec.
-    my $interrupted;
+    my ($interrupted, $escalated);
     my $forward = sub {
         kill $_[0], -$pid;
         alarm 2 unless $interrupted;
         $interrupted //= $_[0];
     };
     local @SIG{@cancel_signals} = ($forward) x @cancel_signals;
-    local $SIG{ALRM} = sub { kill 'KILL', -$pid };
+    local $SIG{ALRM} = sub {
+        $escalated = 1;
+        kill 'KILL', -$pid;
+    };
     sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
     my $waited;
     do { $waited = waitpid($pid, 0) } while $waited < 0 && $!{EINTR};
     my $status = $?;
     alarm 0;
-    kill 'KILL', -$pid if $interrupted; # Reap a stubborn descendant's group too.
+    # The alarm already killed the group if the child stalled.
+    if (!$escalated) {
+        kill 'KILL', -$pid if $interrupted;
+    }
     $waited == $pid or die "wait for codex: $!\n";
     return 128 + WTERMSIG($status) if WIFSIGNALED($status);
     return $interrupted ? $cancel_code{$interrupted} : WEXITSTATUS($status);
