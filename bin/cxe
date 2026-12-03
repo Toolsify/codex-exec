@@ -167,8 +167,10 @@ sub reserve_outputs {
     closedir $directory;
     my @names = qw(task.md cmd.txt events.jsonl last.txt stderr.log exit.code);
     for (@names) { usage_error("output already exists: $dir/$_") if $existing{$_} }
-    if (($stat[2] & 07777) != 0700) {
-        usage_error('choose an empty out-dir or a directory with mode 0700') if %existing;
+    my $mode = $stat[2] & 07777;
+    if ($mode != 0700) {
+        usage_error(sprintf 'out-dir %s is not empty and has mode %04o; use a new path or an empty directory, or chmod 700 it',
+            $dir, $mode) if %existing;
         chmod 0700, $dir or die "chmod $dir: $!\n";
     }
     my %files;

@@ -456,6 +456,27 @@ pass 'empty CX_TIER masks the file tier without appending service_tier'
 
 new_run
 mkdir "$out"
+chmod 0755 "$out"
+printf 'keep this\n' > "$out/notes"
+before=$(wc -l < "$fake/calls")
+status_is 64 run task
+printf 'cxe: out-dir %s is not empty and has mode 0755; use a new path or an empty directory, or chmod 700 it\n' \
+    "$out" > "$expected"
+cmp "$expected" "$stderr" || fail 'nonempty out-dir diagnostic should name the path, octal mode and remedies'
+test ! -e "$out/task.md" && test "$(wc -l < "$fake/calls")" = "$before" &&
+    test "$(cat "$out/notes")" = 'keep this' || fail 'nonempty open out-dir was modified or started Codex'
+chmod 0700 "$out"
+run task
+test "$(cat "$out/notes")" = 'keep this' && test -f "$out/task.md" || fail 'nonempty private out-dir behavior changed'
+new_run
+mkdir "$out"
+chmod 0755 "$out"
+run task
+/usr/bin/perl -e 'exit (((lstat $ARGV[0])[2] & 07777) != 0700)' "$out" || fail 'empty out-dir was not tightened to 0700'
+pass 'nonempty open out-dir is refused, nonempty private out-dir is accepted and empty out-dir becomes private'
+
+new_run
+mkdir "$out"
 printf 'keep this' > "$HOME/untouched"
 ln -s "$HOME/untouched" "$out/task.md"
 before=$(wc -l < "$fake/calls")
