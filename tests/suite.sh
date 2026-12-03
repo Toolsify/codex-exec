@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cx=$1
+cxe=$1
 fake=$HOME/fake
 mkdir "$fake"
 expected=$HOME/expected
@@ -13,7 +13,7 @@ new_run() {
     out="$HOME/out $run_id"
 }
 run() {
-    "$cx" --out-dir "$out" "$@" >"$stdout" 2>"$stderr"
+    "$cxe" --out-dir "$out" "$@" >"$stdout" 2>"$stderr"
 }
 pass() {
     count=$((count + 1))
@@ -57,7 +57,7 @@ run --fast --sandbox ws task
 args_are -c service_tier=fast -s workspace-write
 pass 'default tier, fast shorthand and workspace sandbox mapping'
 
-mkdir -p "$HOME/.config/cx"
+mkdir -p "$HOME/.config/cxe"
 cat > "$HOME/.config/cx/defaults.env" <<'CONFIG'
 # personal defaults
 
@@ -136,9 +136,9 @@ pass 'native argv boundaries and positional prompt bytes survive verbatim'
 
 new_run
 /usr/bin/perl -e '
-    my ($cx, $out) = @ARGV;
-    exec $cx, "--out-dir", $out, "task:\xff\n", "--", "--add-dir", "dir:\x80" or die $!;
-' "$cx" "$out" >"$stdout" 2>"$stderr"
+    my ($cxe, $out) = @ARGV;
+    exec $cxe, "--out-dir", $out, "task:\xff\n", "--", "--add-dir", "dir:\x80" or die $!;
+' "$cxe" "$out" >"$stdout" 2>"$stderr"
 args_are --add-dir "$(printf 'dir:\200')"
 printf 'task:\377\n' > "$expected"
 cmp "$expected" "$fake/stdin" && cmp "$expected" "$out/task.md" || fail 'non-UTF-8 prompt bytes changed'
@@ -211,10 +211,10 @@ grep -Eiq 'exec codex|codex executable not found' "$stderr" || fail 'missing cod
 mv "$HOME/bin/hidden-codex" "$HOME/bin/codex"
 pass 'invalid usage and missing CLI have distinct exit codes'
 
-CX_OUT_ROOT="$HOME/alternate root" "$cx" root-test >"$stdout" 2>"$stderr"
+CX_OUT_ROOT="$HOME/alternate root" "$cxe" root-test >"$stdout" 2>"$stderr"
 set -- "$HOME/alternate root"/*/task.md
 test "$#" -eq 1 && test -f "$1" || fail 'CX_OUT_ROOT ignored'
-"$cx" default-root-test >"$stdout" 2>"$stderr"
+"$cxe" default-root-test >"$stdout" 2>"$stderr"
 set -- "$HOME/.cache/cx/runs"/*/task.md
 test "$#" -eq 1 && test -f "$1" || fail 'default output root ignored'
 printf '%s\n' "$1" | grep -Eq '/[0-9]{8}-[0-9]{6}-[0-9]+/task\.md$' || fail 'unexpected default run basename'
@@ -235,14 +235,14 @@ for sig in TERM INT; do
     case "$sig" in TERM) code=143 ;; INT) code=130 ;; esac
     new_run
     rm -f "$fake/signal" "$fake/pid"
-    FAKE_WAIT=1 /usr/bin/perl "$(dirname "$0")/signal.pl" child "$sig" "$cx" "$out" || fail "signal $sig"
+    FAKE_WAIT=1 /usr/bin/perl "$(dirname "$0")/signal.pl" child "$sig" "$cxe" "$out" || fail "signal $sig"
     test "$(cat "$fake/signal")" = "$sig" || fail "fake codex did not receive $sig"
     test "$(cat "$out/exit.code")" = "$code" || fail "exit.code after $sig"
     pass "SIG$sig reaches and terminates codex, preserving status $code"
 
     new_run
     before=$(wc -l < "$fake/calls")
-    /usr/bin/perl "$(dirname "$0")/signal.pl" stdin "$sig" "$cx" "$out" || fail "signal $sig while awaiting input"
+    /usr/bin/perl "$(dirname "$0")/signal.pl" stdin "$sig" "$cxe" "$out" || fail "signal $sig while awaiting input"
     test "$(cat "$out/exit.code")" = "$code" || fail "exit.code after $sig while awaiting input"
     test "$(wc -l < "$fake/calls")" = "$before" || fail 'codex started on interrupted stdin'
     pass "SIG$sig during stdin capture records $code without starting codex"

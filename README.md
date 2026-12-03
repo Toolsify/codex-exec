@@ -1,10 +1,10 @@
-# cx
+# cxe
 
-`cx` 用本机的 `codex exec` 执行任务，通过 stdin 交付正文，并保存本次运行的记录。wrapper 只用 macOS 系统 Perl 和核心模块。
+`cxe` 用本机的 `codex exec` 执行任务，通过 stdin 交付正文，并保存本次运行的记录。wrapper 只用 macOS 系统 Perl 和核心模块。
 
 ```sh
-bin/cx --dry-run -m example-model -e ultra --tier default '检查参数'
-bin/cx --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
+bin/cxe --dry-run -m example-model -e ultra --tier default '检查参数'
+bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 ```
 
 | 选项 | 效果 |
@@ -20,7 +20,7 @@ bin/cx --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 
 **产物。** 默认目录为 `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`，可用 `CX_OUT_ROOT` 改根目录。每次保存 `task.md`、`cmd.txt`、`events.jsonl`、`last.txt`、`stderr.log`、`exit.code`。目录 0700，文件 0600，已有同名产物时退出。stderr 报告目录和退出码，仅在 stdout 是 TTY 时额外显示末条消息。
 
-**安装。** `./install.sh --dry-run` 预览，`./install.sh` 创建 `~/.local/bin/cx` 和 `~/.claude/commands/cx.md` 两个软链。在 PATH 含 `~/.local/bin` 的 Claude Code 中手动输入 `/cx 任务文字`，Codex 后台执行，Claude 审查改动。需精确保留 Claude 模板变量的任务请用 `--task-file`。[Claude Code 命令与调用控制](https://code.claude.com/docs/en/skills#control-who-invokes-a-skill)
+**安装。** `./install.sh --dry-run` 预览，`./install.sh` 创建 `~/.local/bin/cxe` 和 `~/.claude/commands/cxe.md` 两个软链。在 PATH 含 `~/.local/bin` 的 Claude Code 中手动输入 `/cxe 任务文字`，Codex 后台执行，Claude 审查改动。需精确保留 Claude 模板变量的任务请用 `--task-file`。[Claude Code 命令与调用控制](https://code.claude.com/docs/en/skills#control-who-invokes-a-skill)
 
 ## 已验证 / 未验证
 

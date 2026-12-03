@@ -3,7 +3,7 @@ use warnings;
 use POSIX qw(WNOHANG);
 
 # Fork directly. Shells may make background commands inherit an ignored SIGINT.
-my ($stage, $signal, $cx, $out) = @ARGV;
+my ($stage, $signal, $cxe, $out) = @ARGV;
 pipe my $reader, my $writer or die $!;
 my $pid = fork() // die $!;
 if (!$pid) {
@@ -13,7 +13,7 @@ if (!$pid) {
     open STDOUT, '>', "$ENV{HOME}/wrapper.out" or die $!;
     open STDERR, '>', "$ENV{HOME}/wrapper.err" or die $!;
     my @task = $stage eq 'child' ? ('wait') : ();
-    exec $cx, '--out-dir', $out, @task or die $!;
+    exec $cxe, '--out-dir', $out, @task or die $!;
 }
 close $reader;
 syswrite $writer, 'incomplete task' if $stage eq 'stdin';

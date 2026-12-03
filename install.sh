@@ -43,7 +43,7 @@ link_into() {
     fi
 }
 
-check_link "$repo/bin/cx" "$bin_dir/cx"
-check_link "$repo/commands/cx.md" "$command_dir/cx.md"
-link_into "$repo/bin/cx" "$bin_dir"
-link_into "$repo/commands/cx.md" "$command_dir"
+check_link "$repo/bin/cxe" "$bin_dir/cxe"
+check_link "$repo/commands/cxe.md" "$command_dir/cxe.md"
+link_into "$repo/bin/cxe" "$bin_dir"
+link_into "$repo/commands/cxe.md" "$command_dir"

@@ -36,7 +36,7 @@ snapshot() {
 }
 cd "$test_home/work"
 snapshot > "$test_home/before"
-set -- /bin/sh "$tests/suite.sh" "$tests/../bin/cx"
+set -- /bin/sh "$tests/suite.sh" "$tests/../bin/cxe"
 if test "$(uname -s)" = Darwin; then
     # External Codex/Claude sessions may change their own state during these tests.
     # Restrict every test and descendant even if another process is writing concurrently.

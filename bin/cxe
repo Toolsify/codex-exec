@@ -8,7 +8,7 @@ use File::Spec;
 use POSIX qw(:signal_h :sys_wait_h setpgid strftime _exit);
 
 sub usage_error {
-    print STDERR "cx: $_[0]\n";
+    print STDERR "cxe: $_[0]\n";
     exit 64;
 }
 
@@ -37,7 +37,7 @@ sub parse_args {
             print while <DATA>;
             exit 0;
         } elsif ($arg =~ /^-/) {
-            usage_error("unknown option $arg (see cx --help)");
+            usage_error("unknown option $arg (see cxe --help)");
         } else {
             @words = ($arg, @head);
             last;
@@ -66,9 +66,9 @@ sub read_defaults {
         if (/^\s*(CX_(?:MODEL|EFFORT|TIER|SANDBOX|OUT_ROOT))=(.*)\z/s) {
             $values{$1} = $2;
         } elsif (/^\s*([A-Za-z_][A-Za-z_0-9]*)=/) {
-            warn "cx: $path:$.: ignoring unknown key $1\n";
+            warn "cxe: $path:$.: ignoring unknown key $1\n";
         } else {
-            warn "cx: $path:$.: ignoring malformed line\n";
+            warn "cxe: $path:$.: ignoring malformed line\n";
         }
     }
     close $config or die "read $path: $!\n";
@@ -148,7 +148,7 @@ sub run_child {
     my $pid = fork;
     defined $pid or die "fork: $!\n";
     if (!$pid) {
-        open my $diagnostic, '>&', \*STDERR or do { warn "cx: duplicate stderr: $!\n"; _exit(74) };
+        open my $diagnostic, '>&', \*STDERR or do { warn "cxe: duplicate stderr: $!\n"; _exit(74) };
         my $code = 74;
         eval {
             setpgid(0, 0) or die "setpgid: $!\n";
@@ -164,7 +164,7 @@ sub run_child {
                 die "exec codex: $!\n";
             };
         };
-        syswrite $diagnostic, "cx: $@";
+        syswrite $diagnostic, "cxe: $@";
         _exit($code);
     }
     setpgid($pid, $pid); # The child also calls setpgid before exec.
@@ -228,14 +228,14 @@ sub main {
         };
         local $SIG{INT} = $cancel;
         local $SIG{TERM} = $cancel;
-        print STDERR "cx: out-dir: $dir\n";
+        print STDERR "cxe: out-dir: $dir\n";
         print {$files->{'cmd.txt'}} $listing or die "write cmd.txt: $!\n";
         close $files->{'cmd.txt'} or die "close cmd.txt: $!\n";
         save_task($files->{'task.md'}, $words, $opt->{file});
         $code = run_child(\@cmd, $cwd, $files);
         1;
     };
-    warn "cx: $@" unless $ok;
+    warn "cxe: $@" unless $ok;
     # codex may atomically replace the original last.txt under its own umask.
     my $last;
     my $secured = eval {
@@ -244,20 +244,20 @@ sub main {
         chmod 0600, $last or die "chmod last.txt: $!\n";
         1;
     };
-    if (!$secured) { warn "cx: $@"; $code = 74 }
+    if (!$secured) { warn "cxe: $@"; $code = 74 }
     print {$files->{'exit.code'}} "$code\n" or die "write exit.code: $!\n";
     close $files->{'exit.code'} or die "close exit.code: $!\n";
-    print STDERR "cx: exit $code; last: $dir/last.txt\n";
+    print STDERR "cxe: exit $code; last: $dir/last.txt\n";
     if (-t STDOUT && $secured) { copy($last, \*STDOUT) or die "print last.txt: $!\n" }
     return $code;
 }
 
 my $status = eval { main() };
-if ($@) { warn "cx: $@"; exit 74 }
+if ($@) { warn "cxe: $@"; exit 74 }
 exit $status;
 
 __DATA__
-Usage: cx [options] [--task-file FILE | task words...] [-- native args...]
+Usage: cxe [options] [--task-file FILE | task words...] [-- native args...]
   -m, --model MODEL       Codex model
   -e, --effort EFFORT     Set model_reasoning_effort
       --tier TIER         Set service_tier (including default)
