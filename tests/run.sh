@@ -75,6 +75,30 @@ if test -n "$canary"; then
     echo 'ok - sandbox canary denied a write outside the temporary HOME'
 fi
 
+repo=${tests%/*}
+/usr/bin/perl "$tests/plugin.pl" "$repo"
+install_home="$HOME/install-home"
+mkdir "$install_home"
+HOME="$install_home" /bin/sh "$repo/install.sh" --dry-run >"$HOME/install.plan"
+printf '%s -> %s\n' "$install_home/.local/bin/cxe" "$repo/bin/cxe" >"$HOME/install.expected"
+cmp "$HOME/install.expected" "$HOME/install.plan"
+if test -n "$(ls -A "$install_home")"; then
+    echo 'Installer dry-run wrote to the temporary HOME.' >&2
+    exit 1
+fi
+echo 'ok - installer dry-run lists only the terminal link and creates nothing'
+
+mkdir -p "$install_home/.local/bin"
+printf 'foreign cxe\n' >"$install_home/.local/bin/cxe"
+install_status=0
+HOME="$install_home" /bin/sh "$repo/install.sh" --dry-run 2>"$HOME/install.err" || install_status=$?
+if test "$install_status" -ne 73 || test "$(cat "$install_home/.local/bin/cxe")" != 'foreign cxe'; then
+    cat "$HOME/install.err" >&2
+    echo 'Installer dry-run did not refuse the existing foreign file.' >&2
+    exit 1
+fi
+echo 'ok - installer dry-run refuses an existing foreign file with exit 73'
+
 /bin/sh "$tests/suite.sh" "$tests/../bin/cxe" </dev/null
 
 if command -v zsh >/dev/null; then

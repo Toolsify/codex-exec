@@ -12,38 +12,23 @@ fi
 
 repo=$(CDPATH= cd -P "$(dirname "$0")" && pwd -P)
 bin_dir=${HOME:?HOME is required}/.local/bin
-command_dir=$HOME/.claude/commands
+source_file=$repo/bin/cxe
+destination=$bin_dir/cxe
 
-check_link() {
-    if [ ! -f "$1" ]; then
-        printf 'install.sh: missing source: %s\n' "$1" >&2
-        exit 66
-    fi
-    if [ -L "$2" ] && [ "$1" -ef "$2" ]; then
-        return
-    fi
-    if [ -L "$2" ] || [ -e "$2" ]; then
-        printf 'install.sh: destination already exists: %s\n' "$2" >&2
-        exit 73
-    fi
-}
-
-link_into() {
-    source_file=$1
-    directory=$2
-    destination=$directory/${source_file##*/}
-    if [ -L "$destination" ] && [ "$source_file" -ef "$destination" ]; then
-        printf 'linked: %s -> %s\n' "$destination" "$source_file"
-        return
-    fi
-    printf '%s -> %s\n' "$destination" "$source_file"
-    if [ "$dry_run" = false ]; then
-        mkdir -p "$directory"
-        ln -s "$source_file" "$directory/"
-    fi
-}
-
-check_link "$repo/bin/cxe" "$bin_dir/cxe"
-check_link "$repo/commands/cxe.md" "$command_dir/cxe.md"
-link_into "$repo/bin/cxe" "$bin_dir"
-link_into "$repo/commands/cxe.md" "$command_dir"
+if [ ! -f "$source_file" ]; then
+    printf 'install.sh: missing source: %s\n' "$source_file" >&2
+    exit 66
+fi
+if [ -L "$destination" ] && [ "$source_file" -ef "$destination" ]; then
+    printf 'linked: %s -> %s\n' "$destination" "$source_file"
+    exit 0
+fi
+if [ -L "$destination" ] || [ -e "$destination" ]; then
+    printf 'install.sh: destination already exists: %s\n' "$destination" >&2
+    exit 73
+fi
+printf '%s -> %s\n' "$destination" "$source_file"
+if [ "$dry_run" = false ]; then
+    mkdir -p "$bin_dir"
+    ln -s "$source_file" "$bin_dir/"
+fi

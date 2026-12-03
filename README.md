@@ -28,13 +28,15 @@ bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 
 **产物。** 默认目录为 `~/.cache/cx/runs/YYYYmmdd-HHMMSS-PID/`，可用 `CX_OUT_ROOT` 改根目录。每次保存 `task.md`、`cmd.txt`、`events.jsonl`、`last.txt`、`stderr.log`、`exit.code`。目录 0700，文件 0600，已有同名产物时退出。stderr 报告目录和退出码，仅在 stdout 是 TTY 时额外显示末条消息。wrapper 向 Codex 进程组转发 INT、TERM、HUP、QUIT，等待两秒后强制结束仍在运行的进程组。若 wrapper 自身收到 SIGKILL，需手动对仍在运行的组执行 `kill -- -<pgid>`。
 
-**安装。** `./install.sh --dry-run` 预览，`./install.sh` 创建 `~/.local/bin/cxe` 和 `~/.claude/commands/cxe.md` 两个软链。在 PATH 含 `~/.local/bin` 的 Claude Code 中手动输入 `/cxe 任务文字`，Codex 后台执行，Claude 审查改动。需精确保留 Claude 模板变量的任务请用 `--task-file`。[Claude Code 命令与调用控制](https://code.claude.com/docs/en/skills#control-who-invokes-a-skill)
+**安装。** 在终端依次执行 `claude plugin marketplace add /path/to/codex-exec` 和 `claude plugin install cxe@cx-local`。本地 marketplace 的 `source` 为 `./`，源码保留在仓库根目录，修改后可在新会话加载或用 `/reload-plugins` 重载。在 Claude Code 手动输入 `/cxe:cxe 任务文字`，Codex 后台执行，Claude 审查改动。菜单里输入 `/cxe` 会高亮匹配。开发时用 `claude --plugin-dir /path/to/codex-exec` 启动，再输入 `/cxe:cxe --dry-run 测试`。需精确保留 Claude 模板变量的任务请用 `--task-file`。[Claude Code 命令与调用控制](https://code.claude.com/docs/en/skills#control-who-invokes-a-skill)
+
+在终端直接调用 `cxe` 时，用 `./install.sh --dry-run` 预览，再用 `./install.sh` 创建 `~/.local/bin/cxe` 软链，并将 `~/.local/bin` 加入终端 PATH。
 
 ## 已验证 / 未验证
 
 **[已验证]** `sh tests/run.sh` 使用假 Codex 验证参数、stdin、产物、TTY 和进程组退出。zsh 用例实际展开 `alias cx=codex`，验证 `cx` 直达假 Codex，`cxe` 仍通过包装器执行 dry-run 和普通调用。macOS 沙箱金丝雀验证了外部路径的写入会被拒绝。安装器通过 dry-run 检查。
 
-上一轮使用本机 `codex-cli 0.172.0` 和只读沙箱进行了以下探测。本轮只有本地假 Codex 测试和 CLI 帮助检查。
+前轮使用本机 `codex-cli 0.172.0` 和只读沙箱进行了以下探测。第 3 轮使用本地假 Codex 测试和静态检查。
 
 | Tier | 客户端解析 | 服务端接受 |
 |---|---|---|
@@ -42,7 +44,9 @@ bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 | `default` | **[已验证]** 进入回合，`thread_settings.service_tier` 为 `default` | **[未验证]** 探测隔离了 `auth.json`，请求返回 401 Missing bearer or basic authentication |
 | `ultrafast` | **[已验证]** 进入回合只证实字符串 `ultrafast` 写入 `thread_settings.service_tier` | **[未验证]** 探测隔离了 `auth.json`，请求返回同样的 401 |
 
-后两次探测将真实 `config.toml` 软链到隔离的 Codex HOME，探测记录未交代该配置是否含 `service_tier="fast"`。**[未验证]** `default` 能否覆盖全局的 `fast`，以及安装后 Claude Code 的实际调用。**[已验证]** 后两次的 rollout 位于临时 `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`，tier 见 `thread_settings_applied` 事件的 `payload.thread_settings.service_tier`，`turn_context.payload.effort` 均为 `ultra`。
+后两次探测将真实 `config.toml` 软链到隔离的 Codex HOME，探测记录未交代该配置是否含 `service_tier="fast"`。**[未验证]** `default` 能否覆盖全局的 `fast`。**[已验证]** 后两次的 rollout 位于临时 `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`，tier 见 `thread_settings_applied` 事件的 `payload.thread_settings.service_tier`，`turn_context.payload.effort` 均为 `ultra`。
+
+**[已验证]** 测试用系统 Perl 的 `JSON::PP` 检查两个插件清单，并确认 Git 中 `bin/cxe` 的模式为 100755。**[未验证]** 插件 `bin/` 实际进 PATH、`run_in_background` 的后台 Bash 是否也看得到该 PATH、插件加载时可执行位是否保留、`/cxe:cxe` 的真实交互。
 
 待用户在真实登录态下补测以下只读命令。每条都会发起一次真实模型调用。
 

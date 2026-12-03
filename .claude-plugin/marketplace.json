@@ -1,0 +1,13 @@
+{
+  "name": "cx-local",
+  "owner": {
+    "name": "xi"
+  },
+  "plugins": [
+    {
+      "name": "cxe",
+      "source": "./",
+      "description": "Run local Codex tasks in the background and review the resulting changes."
+    }
+  ]
+}
