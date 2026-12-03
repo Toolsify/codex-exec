@@ -36,6 +36,8 @@ bin/cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 
 **[已验证]** `sh tests/run.sh` 使用假 Codex 验证参数、stdin、产物、TTY 和进程组退出。zsh 用例实际展开 `alias cx=codex`，验证 `cx` 直达假 Codex，`cxe` 仍通过包装器执行 dry-run 和普通调用。macOS 沙箱金丝雀验证了外部路径的写入会被拒绝。安装器通过 dry-run 检查。
 
+手动使用 `tests/fake-codex` 时，须将它以可执行的 `codex` 名称放在 PATH 首位的目录。`tests/run.sh` 会复制并显式设置执行权限。
+
 前轮使用本机 `codex-cli 0.172.0` 和只读沙箱进行了以下探测。第 3 轮使用本地假 Codex 测试和静态检查。
 
 | Tier | 客户端解析 | 服务端接受 |
