@@ -10,6 +10,7 @@ use POSIX qw(:signal_h :sys_wait_h setpgid strftime _exit);
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 use constant POLL_INTERVAL => 0.01;
+use constant KILL_GRACE => 2;
 
 # Preserve nohup and other inherited ignores. TERM always cancels a run.
 my @cancel_signals =
@@ -204,17 +205,125 @@ sub save_task {
     return $has_content;
 }
 
+sub guard_group {
+    my ($reader, $writer, $ready_reader, $ready_writer, $wrapper) = @_;
+    close $writer;
+    close $ready_reader;
+    setpgid(0, 0) or _exit(74);
+    @SIG{keys %signal_number} = ('IGNORE') x keys %signal_number;
+    sigprocmask(SIG_UNBLOCK, POSIX::SigSet->new(values %signal_number)) or _exit(74);
+
+    # Preserve the two handles even if the caller left a standard stream closed.
+    for my $handle ($reader, $ready_writer) {
+        next if fileno($handle) > 2;
+        my $fd = fcntl($handle, F_DUPFD, 3) or _exit(74);
+        open my $saved_handle, '+<&=', $fd or _exit(74);
+        $handle = $saved_handle;
+    }
+    sysopen my $null, '/dev/null', O_RDWR or _exit(74);
+    for my $fd (0 .. 2) {
+        defined POSIX::dup2(fileno($null), $fd) or _exit(74);
+    }
+    $0 = "cxe-guardian $wrapper";
+    my %keep_fd = map { fileno($_) => 1 } ($reader, $ready_writer);
+    if (opendir my $directory, '/dev/fd') {
+        my @fds = grep { /\A[0-9]+\z/ } readdir $directory;
+        closedir $directory;
+        for my $fd (@fds) {
+            POSIX::close($fd) if $fd > 2 && !$keep_fd{$fd};
+        }
+    } else {
+        my $limit = POSIX::sysconf(POSIX::_SC_OPEN_MAX());
+        for my $fd (3 .. $limit - 1) {
+            POSIX::close($fd) unless $keep_fd{$fd};
+        }
+    }
+
+    # The wrapper won't fork Codex until the guardian can monitor its pipe.
+    my $written;
+    do { $written = syswrite $ready_writer, 'R' } while !defined($written) && $!{EINTR};
+    _exit(74) unless $written;
+    close $ready_writer;
+
+    my ($length, $marker);
+    do { $length = sysread $reader, $marker, 1 } while !defined($length) && $!{EINTR};
+    _exit(0) if $length && $marker eq 'D';
+
+    # The live group leader reserves the group ID until the final KILL.
+    kill 'TERM', -$$;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + KILL_GRACE;
+    while ((my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 0) {
+        select undef, undef, undef, $remaining;
+    }
+    kill 'KILL', -$$;
+    _exit(74);
+}
+
+sub wait_for_guardian {
+    my ($reader) = @_;
+    my $readable = '';
+    vec($readable, fileno($reader), 1) = 1;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 1;
+    while ((my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 0) {
+        my $ready = $readable;
+        my $count = select($ready, undef, undef, $remaining);
+        next if $count < 0 && $!{EINTR};
+        last unless $count > 0;
+        my $length = sysread $reader, my $marker, 1;
+        next if !defined($length) && $!{EINTR};
+        return if $length && $marker eq 'R';
+        last;
+    }
+    die "guardian did not become ready\n";
+}
+
+sub finish_guardian {
+    my ($guardian, $writer) = @_;
+    {
+        local $SIG{PIPE} = 'IGNORE'; # A group KILL may have closed the reader.
+        my $written;
+        do { $written = syswrite $writer, 'D' } while !defined($written) && $!{EINTR};
+    }
+    close $writer;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 1;
+    while (1) {
+        my $waited = waitpid($guardian, WNOHANG);
+        return if $waited == $guardian || ($waited < 0 && !$!{EINTR});
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        return if $remaining <= 0;
+        select undef, undef, undef, $remaining < POLL_INTERVAL ? $remaining : POLL_INTERVAL;
+    }
+}
+
 sub run_child {
     my ($cmd, $cwd, $files, $previous) = @_;
     my ($pending_signal) = pending_cancellations();
     return $cancel_code{$pending_signal} if $pending_signal;
+    pipe my $reader, my $writer or die "create guardian pipe: $!\n";
+    pipe my $ready_reader, my $ready_writer or die "create guardian readiness pipe: $!\n";
+    fcntl($writer, F_SETFD, FD_CLOEXEC) or die "protect guardian pipe: $!\n";
+    my $wrapper = $$;
+    my $guardian = fork() // die "fork guardian: $!\n";
+    unless ($guardian) {
+        eval { guard_group($reader, $writer, $ready_reader, $ready_writer, $wrapper) };
+        _exit(74);
+    }
+    close $reader;
+    close $ready_writer;
+    setpgid($guardian, $guardian); # The guardian also establishes its group.
+    getpgrp($guardian) == $guardian or die "establish guardian process group: $!\n";
+    wait_for_guardian($ready_reader);
+    close $ready_reader;
+
     my $pid = fork;
     defined $pid or die "fork: $!\n";
     if (!$pid) {
+        close $writer;
         open my $diagnostic, '>&', \*STDERR or do { warn "cxe: duplicate stderr: $!\n"; _exit(74) };
         my $code = 74;
         eval {
-            setpgid(0, 0) or die "setpgid: $!\n";
+            setpgid(0, $guardian) or die "setpgid: $!\n";
+            _exit(74) unless getppid() == $wrapper;
             @SIG{@cancel_signals} = ('DEFAULT') x @cancel_signals;
             sigprocmask(SIG_SETMASK, $previous) or die "restore signals: $!\n";
             chdir $cwd or die "chdir $cwd: $!\n";
@@ -230,7 +339,7 @@ sub run_child {
         syswrite $diagnostic, "cxe: $@";
         _exit($code);
     }
-    setpgid($pid, $pid); # The child also calls setpgid before exec.
+    setpgid($pid, $guardian); # Join before the first cancellation can be forwarded.
     my ($interrupted, $deadline, $escalated, $status);
     my %forwarded;
     while (1) {
@@ -241,9 +350,9 @@ sub run_child {
             $forwarded{$signal} = 1;
             unless (defined $interrupted) {
                 $interrupted = $signal;
-                $deadline = clock_gettime(CLOCK_MONOTONIC) + 2;
+                $deadline = clock_gettime(CLOCK_MONOTONIC) + KILL_GRACE;
             }
-            kill $signal, -$pid;
+            kill $signal, -$guardian;
         }
         my $waited = waitpid($pid, WNOHANG);
         if ($waited == $pid) {
@@ -252,12 +361,13 @@ sub run_child {
         }
         die "wait for codex: $!\n" if $waited < 0 && !$!{EINTR};
         if (defined($deadline) && clock_gettime(CLOCK_MONOTONIC) >= $deadline) {
-            $escalated = kill 'KILL', -$pid;
+            $escalated = kill 'KILL', -$guardian;
             undef $deadline;
         }
         select undef, undef, undef, POLL_INTERVAL;
     }
-    kill 'KILL', -$pid if $interrupted && !$escalated;
+    kill 'KILL', -$guardian if $interrupted && !$escalated;
+    finish_guardian($guardian, $writer);
     return 128 + WTERMSIG($status) if WIFSIGNALED($status);
     return $interrupted ? $cancel_code{$interrupted} : WEXITSTATUS($status);
 }

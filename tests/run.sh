@@ -2,6 +2,7 @@
 set -eu
 umask 077
 tests=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
+repo=${tests%/*}
 real_home=$HOME
 test_home=$(mktemp -d /tmp/cx-tests-XXXXXXXX)
 test_home=$(cd -P "$test_home" && pwd)
@@ -41,16 +42,19 @@ snapshot() {
 }
 cd "$test_home/work"
 snapshot > "$test_home/before"
+sandbox_profile=
 if test "$(uname -s)" = Darwin; then
     canary=$(mktemp -d /tmp/cx-canary-XXXXXX)
     # External Codex/Claude sessions may change their own state during these tests.
     # Restrict every test and descendant even if another process is writing concurrently.
-    set -- /usr/bin/sandbox-exec -D "TEST_HOME=$test_home" -p '
+    sandbox_profile="$test_home/sandbox.sb"
+    cat >"$sandbox_profile" <<'PROFILE'
         (version 1)
         (allow default)
         (deny file-write*)
         (allow file-write* (subpath (param "TEST_HOME")) (literal "/dev/null"))
-    '
+PROFILE
+    set -- /usr/bin/sandbox-exec -D "TEST_HOME=$test_home" -f "$sandbox_profile"
     guarded=yes
 else
     set --
@@ -58,7 +62,6 @@ else
 fi
 result=0
 /usr/bin/env -i HOME="$test_home" TMPDIR="$TMPDIR" PATH="$test_home/bin:/usr/bin:/bin" LC_ALL=C \
-    CXE_STORM_ROUNDS="${CXE_STORM_ROUNDS-24}" \
     "$@" /bin/sh -s "$tests" "$canary" <<'TESTS' || result=$?
 set -eu
 tests=$1
@@ -133,8 +136,6 @@ fi
 echo 'ok - installer refuses an existing foreign file with exit 73'
 
 /bin/sh "$tests/suite.sh" "$tests/../bin/cxe" </dev/null
-/usr/bin/perl "$tests/storm.pl" "$repo/bin/cxe" "$CXE_STORM_ROUNDS"
-echo "ok - signal storm completes $CXE_STORM_ROUNDS rounds with matching exit codes and no survivors"
 
 if command -v zsh >/dev/null; then
     calls=$HOME/fake/calls
@@ -171,6 +172,28 @@ else
     echo 'ok - zsh alias check # SKIP zsh is unavailable'
 fi
 TESTS
+
+if test "$result" -eq 0; then
+    # Darwin refuses to exec setuid ps inside Seatbelt. Keep the PID inspectors
+    # outside, and enter the same sandbox for each wrapper they launch.
+    /usr/bin/env -i HOME="$test_home" TMPDIR="$TMPDIR" PATH="$test_home/bin:/usr/bin:/bin" LC_ALL=C \
+        /usr/bin/perl "$tests/guardian.pl" "$repo/bin/cxe" "$@" || result=$?
+fi
+
+test_storm() {
+    /usr/bin/env -i HOME="$test_home" TMPDIR="$TMPDIR" PATH="$test_home/bin:/usr/bin:/bin" LC_ALL=C \
+        CXE_STORM_SANDBOX_PROFILE="$sandbox_profile" CXE_STORM_SANDBOX_HOME="$test_home" \
+        /usr/bin/perl "$tests/storm.pl" "$repo/bin/cxe" "$@"
+}
+if test "$result" -eq 0; then
+    test_storm "${CXE_STORM_ROUNDS-4}" kill9 || result=$?
+fi
+if test "$result" -eq 0; then
+    test_storm 2 kill9-started || result=$?
+fi
+if test "$result" -eq 0; then
+    test_storm "${CXE_STORM_ROUNDS-24}" || result=$?
+fi
 
 if test "$result" -eq 0; then
     if PATH=/usr/bin:/bin command -v script >/dev/null; then

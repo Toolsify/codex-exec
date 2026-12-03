@@ -9,6 +9,17 @@ sub save_bytes {
     close $fh or die "close $path: $!";
 }
 
+sub record_fds {
+    my ($path, $readiness_fd) = @_;
+    opendir my $dir, '/dev/fd' or die "open /dev/fd: $!";
+    my $directory_fd = fileno $dir;
+    my @fds = sort { $a <=> $b } grep {
+        /\A[0-9]+\z/ && $_ != $directory_fd && (!defined $readiness_fd || $_ != $readiness_fd)
+    } readdir $dir;
+    closedir $dir or die "close /dev/fd: $!";
+    save_bytes($path, join(' ', @fds));
+}
+
 my $log = "$ENV{HOME}/fake";
 open my $calls, '>>', "$log/calls" or die $!;
 print {$calls} "call\n";
@@ -34,9 +45,11 @@ print STDERR "fake diagnostic\n";
 if ($ENV{FAKE_WAIT}) {
     my $mode = $ENV{FAKE_WAIT};
     my $stubborn = $mode eq 'stubborn' || $mode eq 'stubborn-grandchild';
+    my $release = $mode eq 'release' || $mode eq 'release-grandchild';
+    record_fds("$log/fds") if $ENV{FAKE_INSPECT_FDS};
     save_bytes("$log/pid", $$);
     my $grandchild;
-    if ($mode eq 'grandchild' || $stubborn || $mode eq 'exit-cleanly') {
+    if ($mode eq 'grandchild' || $stubborn || $mode eq 'exit-cleanly' || $mode eq 'release-grandchild') {
         # The pipe writer is close-on-exec, so readiness means sleep inherited the group.
         pipe my $reader, my $writer or die $!;
         $grandchild = fork() // die $!;
@@ -45,6 +58,9 @@ if ($ENV{FAKE_WAIT}) {
             $SIG{TERM} = $SIG{HUP} = 'IGNORE'
                 if $mode eq 'exit-cleanly' || $mode eq 'stubborn-grandchild';
             $SIG{INT} = $SIG{QUIT} = 'IGNORE' if $mode eq 'exit-cleanly';
+            # Check the descriptors sleep will inherit. The fixture's own writer
+            # is close-on-exec and intentionally excluded from this inventory.
+            record_fds("$log/gc.fds", fileno $writer) if $ENV{FAKE_INSPECT_FDS};
             exec '/bin/sleep', '300' or die $!;
         }
         close $writer;
@@ -65,9 +81,13 @@ if ($ENV{FAKE_WAIT}) {
             close $terms or die "close TERM count: $!";
         };
     } else {
+        require Time::HiRes if $ENV{FAKE_RECORD_SIGNAL_AT};
         for my $sig (qw(INT TERM HUP QUIT)) {
             next if ($SIG{$sig} // '') eq 'IGNORE';
             $SIG{$sig} = sub {
+                if ($ENV{FAKE_RECORD_SIGNAL_AT}) {
+                    save_bytes("$log/signal.at", Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()));
+                }
                 save_bytes("$log/signal", $sig);
                 exit 0 if $mode eq 'exit-cleanly';
                 if ($grandchild) {
@@ -82,7 +102,7 @@ if ($ENV{FAKE_WAIT}) {
         }
     }
     save_bytes("$log/ready", 'ready');
-    if ($mode eq 'release') {
+    if ($release) {
         local $SIG{ALRM} = sub { die "fake codex was not released\n" };
         alarm 5;
         while (!-e "$log/release") {
