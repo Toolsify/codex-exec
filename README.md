@@ -36,7 +36,7 @@ cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 printf '%s\n' 'Review the retry logic' | cxe --sandbox ro
 ```
 
-Invoke the plugin manually in Claude Code.
+Invoke the `/cxe:cxe` command manually in Claude Code.
 
 ```text
 /cxe:cxe --sandbox ro Review the retry logic
@@ -51,16 +51,18 @@ Use `/cxe:cxe` to start one task and have Claude review its diff when it finishe
 
 ```text
 Request → /cxe:task-run → run artifacts → /cxe:task-accept
-PASS → /cxe:task-publish → explicit user approval → push → verify remote
+PASS (commit SHA) → /cxe:task-publish → explicit user approval → push → verify remote
 ```
 
 - `/cxe:task-run <request>` captures a baseline, writes a brief, and starts Codex once in a background Bash call. It hands off the actual run directory, exit code, and a summary of the last message.
 - `/cxe:task-accept` compares the candidate with the baseline and independently checks the brief's acceptance criteria. It reports `PASS`, `NEEDS_FIX`, or `BLOCKED`. A fix within scope can go back to Codex once in a new run. Claude reviews the work and leaves implementation to Codex.
-- `/cxe:task-publish` is manual only. It verifies the accepted commit and remote, then presents a publish request identifying the candidate, remote, full destination ref, expected old SHA, commits, and any known CI or deployment triggers. Only explicit approval of that request permits a regular fast-forward push. The skill pre-approves only a small set of Git inspection command patterns (`status`, `log`, `diff`, `show`, `rev-parse`, `ls-remote`, `merge-base`, `cat-file`, `remote -v`, `remote get-url`, `config --get`, and `config --get-all`) and leaves `git push` to Claude Code's own permission prompt as a second confirmation after approval of the publish request. The skill verifies the destination SHA after pushing and reports CI status separately when available.
+- `/cxe:task-publish` is manual only. It verifies the accepted commit and remote, then presents a publish request identifying the candidate, remote, full destination ref, expected old SHA, commits, and any known CI or deployment triggers. Only explicit approval of that request permits a regular fast-forward push. The skill pre-approves only `Read`, `Glob`, `Grep`, and a small set of Git inspection command patterns (`status`, `log`, `diff`, `show`, `rev-parse`, `ls-remote`, `merge-base`, `cat-file`, `remote -v`, `remote get-url`, `config --get`, and `config --get-all`) and leaves `git push` to Claude Code's own permission prompt as a second confirmation after approval of the publish request (the prompt does not appear if your own settings or permission mode already allow `git push`). The skill verifies the destination SHA after pushing and reports CI status separately when available.
+
+The `task-run` and `task-accept` skills can also be started by the model when a request matches their descriptions. Both pre-approve `Read`, `Glob`, `Grep`, and unrestricted `Bash`. In these two skills, the rules against editing repository code, staging, committing, or pushing without explicit approval are instructions in the skill text, not permission prompts.
 
 Give separate explicit approval for each external action, including pushes, force-pushes, history rewrites, plugin or marketplace installation or updates, and production changes. A passing acceptance report or a plan grants no approval. Force-pushes, history rewrites, plugin changes, and production changes require a separate process. If a protected branch requires a pull request, authorize PR creation, merge, and deployment separately as needed.
 
-This first release consists of skills. It has no Workflow, persistent runner, hooks, or Actions. Workflow subagents are unsuitable for hosting 20–30 minute Codex tasks. A background notification is a reminder to check the run. Completion requires `cxe` to exit, `exit.code` to contain `0`, `last.txt` to be nonempty, and `events.jsonl` to contain `turn.completed`.
+This first release consists of skills. It has no Workflow, persistent runner, hooks, or Actions. Workflow subagents are unsuitable for hosting 20–30 minute Codex tasks. A background notification is a reminder to check the run. Completion requires `cxe` to exit, `exit.code` to contain `0`, `last.txt` to be nonempty, and `events.jsonl` to contain a parsed `turn.completed` event.
 
 ## Options
 
@@ -71,13 +73,13 @@ This first release consists of skills. It has no Workflow, persistent runner, ho
 | `--tier TIER`, `--fast` | Passes `-c service_tier=TIER` as given, including `default`. `--fast` passes `fast`. |
 | `--sandbox yolo\|ws\|ro` | Passes `--dangerously-bypass-approvals-and-sandbox`, `-s workspace-write`, or `-s read-only`, respectively. |
 | `-C, --cd DIR` | Runs Codex in `DIR` and passes it via `-C`. |
-| `--out-dir DIR` | Sets the artifact directory. Use a new path or an empty directory, or set an existing nonempty directory to mode `0700`. `cxe` sets empty directories to `0700` to keep prompts private. |
+| `--out-dir DIR` | Sets the artifact directory. Use a new path or an empty directory, or set an existing nonempty directory to mode `0700`. `cxe` sets empty directories to `0700` to keep prompts private. A directory that already contains a reserved artifact name is rejected regardless of mode. |
 | `--task-file FILE`, task words, or stdin | Supply one source. The wrapper joins task words with one space and preserves every byte of a file or stdin. An empty prompt or a prompt made up entirely of spaces, tabs, CR and LF exits 64. |
 | `-- native args…` | Passes the arguments as given, in order, before the final `-` that selects stdin. |
 | `--dry-run` | Prints one argument per line and exits before creating artifacts or starting Codex. |
 | `-h, --help` | Shows usage. |
 
-Outside a Git repository, `cxe` adds `--skip-git-repo-check` and prints a notice on stderr unless you already pass the flag after `--`. It looks for a `.git` directory or file from `--cd` (or the current directory) up through its ancestors. The final arguments appear in both `--dry-run` output and `cmd.txt`. The flag only skips Codex's repository trust check. `--sandbox` still controls sandbox mode. In a non-Git directory, use a baseline file list and checksums for acceptance because there is no Git diff.
+Outside a Git repository, `cxe` adds `--skip-git-repo-check` and prints a notice on stderr unless you already pass the flag after `--`. It looks for a `.git` directory or file from `--cd` (or the current directory) up through its ancestors. A native `-C` after `--` is not part of this check. The final arguments appear in both `--dry-run` output and `cmd.txt`. The flag only skips Codex's repository trust check. `--sandbox` still controls sandbox mode. In a non-Git directory, use a baseline file list and checksums for acceptance because there is no Git diff.
 
 ## Defaults & precedence
 

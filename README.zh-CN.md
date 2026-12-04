@@ -36,7 +36,7 @@ cxe --sandbox ro --task-file brief.md -- --add-dir "/tmp/my project"
 printf '%s\n' '审查重试逻辑' | cxe --sandbox ro
 ```
 
-在 Claude Code 中手动调用插件。
+在 Claude Code 中手动调用 `/cxe:cxe` 命令。
 
 ```text
 /cxe:cxe --sandbox ro 审查重试逻辑
@@ -51,16 +51,18 @@ printf '%s\n' '审查重试逻辑' | cxe --sandbox ro
 
 ```text
 请求 → /cxe:task-run → 运行产物 → /cxe:task-accept
-PASS → /cxe:task-publish → 用户明确放行 → 推送 → 核对远端
+PASS（对应提交 SHA）→ /cxe:task-publish → 用户明确放行 → 推送 → 核对远端
 ```
 
 - `/cxe:task-run <请求>` 记录基线、编写 brief，并通过一次后台 Bash 调用启动 Codex。交接时提供实际运行目录、退出码及末条消息的摘要。
 - `/cxe:task-accept` 对照基线检查候选结果，并独立验证 brief 中的验收标准。结论为 `PASS`、`NEEDS_FIX` 或 `BLOCKED`。范围内的问题最多交给 Codex 补修一轮，使用新的运行目录。Claude 负责审查，Codex 负责实现。
-- `/cxe:task-publish` 只能手动调用。它核对已验收的提交和远端，然后给出发布请求，注明候选提交、远端、完整目标 ref、预期的远端旧 SHA、提交列表，以及已知的 CI 或部署触发条件。用户明确批准这份请求后，才执行普通的快进推送。该 Skill 只预批准少量 Git 检查类命令模式（`status`、`log`、`diff`、`show`、`rev-parse`、`ls-remote`、`merge-base`、`cat-file`、`remote -v`、`remote get-url`、`config --get` 和 `config --get-all`），`git push` 交由 Claude Code 自己的权限提示在发布请求获批后进行第二次确认。推送后核对目标 SHA，CI 状态在可查时单独报告。
+- `/cxe:task-publish` 只能手动调用。它核对已验收的提交和远端，然后给出发布请求，注明候选提交、远端、完整目标 ref、预期的远端旧 SHA、提交列表，以及已知的 CI 或部署触发条件。用户明确批准这份请求后，才执行普通的快进推送。该 Skill 只预批准 `Read`、`Glob`、`Grep` 和少量 Git 检查类命令模式（`status`、`log`、`diff`、`show`、`rev-parse`、`ls-remote`、`merge-base`、`cat-file`、`remote -v`、`remote get-url`、`config --get` 和 `config --get-all`），`git push` 交由 Claude Code 自己的权限提示在发布请求获批后进行第二次确认（若你自己的设置或权限模式已放行 `git push`，则不会出现该提示）。推送后核对目标 SHA，CI 状态在可查时单独报告。
+
+`task-run` 和 `task-accept` 也可由模型在请求符合其描述时自动调用。两者都预批准 `Read`、`Glob`、`Grep` 和不限命令的 `Bash`。在这两个 Skill 中，不改仓库代码、不暂存、不提交、未经明确放行不推送，靠的是 Skill 正文的指令约束，而不是权限提示。
 
 各项外部操作都要分别取得明确放行，包括推送、强制推送、改写历史、安装或更新插件或 marketplace，以及线上变更。验收通过或计划中的描述都不构成授权。强制推送、改写历史、插件相关操作和线上变更需要另走流程。若保护分支要求 PR，则按需分别授权创建 PR、合并和部署。
 
-第一版只包含 Skill，没有 Workflow、常驻 runner、hooks 或 Actions。Workflow subagent 不适合托管耗时 20–30 分钟的 Codex 任务。后台通知只提醒你检查运行状态。确认完成需同时满足 `cxe` 已退出、`exit.code` 为 `0`、`last.txt` 非空，并且 `events.jsonl` 内有 `turn.completed`。
+第一版只包含 Skill，没有 Workflow、常驻 runner、hooks 或 Actions。Workflow subagent 不适合托管耗时 20–30 分钟的 Codex 任务。后台通知只提醒你检查运行状态。确认完成需同时满足 `cxe` 已退出、`exit.code` 为 `0`、`last.txt` 非空，并且能从 `events.jsonl` 解析出 `turn.completed` 事件。
 
 ## 选项
 
@@ -71,13 +73,13 @@ PASS → /cxe:task-publish → 用户明确放行 → 推送 → 核对远端
 | `--tier TIER`、`--fast` | 原样传递 `-c service_tier=TIER`，包括 `default`。`--fast` 传递 `fast`。 |
 | `--sandbox yolo\|ws\|ro` | 分别传递 `--dangerously-bypass-approvals-and-sandbox`、`-s workspace-write` 或 `-s read-only`。 |
 | `-C, --cd DIR` | 在 `DIR` 下运行 Codex，并通过 `-C` 传递该目录。 |
-| `--out-dir DIR` | 设置产物目录。使用新路径或空目录，或将现有非空目录的权限设为 `0700`。`cxe` 会将空目录的权限设为 `0700`，以保护正文。 |
+| `--out-dir DIR` | 设置产物目录。使用新路径或空目录，或将现有非空目录的权限设为 `0700`。`cxe` 会将空目录的权限设为 `0700`，以保护正文。已含保留产物文件名的目录，无论权限如何都会被拒绝。 |
 | `--task-file FILE`、位置文字或 stdin | 三选一。包装器用一个空格连接位置文字，逐字节保留文件或 stdin。空正文或仅含空格、Tab、CR 和 LF 的正文退出 64。 |
 | `-- 原生参数…` | 原样保序传递参数，放在指定 stdin 的末尾 `-` 之前。 |
 | `--dry-run` | 逐行打印参数并退出，不创建产物或启动 Codex。 |
 | `-h, --help` | 显示用法。 |
 
-在 Git 仓库之外，`cxe` 会自动添加 `--skip-git-repo-check`，并在 stderr 打印提示。如果已经在 `--` 之后传入该参数，则不再添加或提示。它从 `--cd` 指定的目录（未指定时用当前目录）逐级向上查找 `.git` 目录或文件。`--dry-run` 输出和 `cmd.txt` 都会显示最终参数。这个参数只跳过 Codex 的仓库信任检查，沙箱模式仍由 `--sandbox` 决定。非 Git 目录没有 Git diff，验收时可使用基线文件清单和校验和。
+在 Git 仓库之外，`cxe` 会自动添加 `--skip-git-repo-check`，并在 stderr 打印提示。如果已经在 `--` 之后传入该参数，则不再添加或提示。它从 `--cd` 指定的目录（未指定时用当前目录）逐级向上查找 `.git` 目录或文件。`--` 之后的原生 `-C` 不参与这项检测。`--dry-run` 输出和 `cmd.txt` 都会显示最终参数。这个参数只跳过 Codex 的仓库信任检查，沙箱模式仍由 `--sandbox` 决定。非 Git 目录没有 Git diff，验收时可使用基线文件清单和校验和。
 
 ## 默认值与优先级
 
