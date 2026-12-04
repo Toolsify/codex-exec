@@ -128,14 +128,33 @@ my %skill_phrases = (
         'Do not retry, change options and run again, or fall back to bare `codex`.',
         'Do not poll or sleep.',
         'A missing notification never authorizes a second launch.',
+        'After the completion checks in step 5 pass, invoke the `task-accept` skill with the Skill tool',
+        'passing this run directory as its argument without asking the user first.',
+        'If any completion check fails, report it as in step 5 and stop without invoking acceptance.',
     ],
     'task-accept' => [
         'allow at most one repair run',
         'Treat a later acceptance of either run as the same task with the same repair allowance.',
         '`PASS`, `NEEDS_FIX`, or `BLOCKED`',
-        'The skill never edits code.',
+        'Outside step 8, the skill never edits code.',
         'Start no new cxe run or background process except the single repair',
         'It grants no publication authorization.',
+        'Take over once if Codex cannot resolve it.',
+        'Take over only on `NEEDS_FIX` with clearly identified blockers within the brief\'s allowed paths.',
+        'the repair allowance is spent and blockers remain after checking the completed repair',
+        'the original or repair run\'s final message explicitly says Codex cannot resolve a confirmed blocker.',
+        'If a repair was recorded, verify its completion under step 1 before taking over.',
+        'Do not take over after quota exhaustion, login failure, incompatible configuration, a missing or failed run, a `BLOCKED` decision, a required scope expansion, or discovery of sensitive data or unauthorized activity.',
+        'Allow at most one takeover per task across the original and repair runs.',
+        'Before editing code, atomically record the takeover allowance as spent in the original run\'s private artifacts.',
+        'using the `Edit` and `Write` tools',
+        'Do not edit files with Bash redirection, `sed -i`, or similar commands.',
+        'stage only your changes by explicit path and make one separate local commit containing only those changes.',
+        'Never push, force-push, amend, rewrite history, or change Codex\'s commits.',
+        'Rerun the brief\'s specified acceptance commands, reevaluate the affected criteria, and repeat the publication checks independently.',
+        'Claude alone wrote the takeover and that the author and reviewer are the same session.',
+        'If blockers remain after takeover, stop and hand the evidence and decision back to the user.',
+        'Do not take over again or launch another Codex run.',
     ],
     'task-publish' => [
         'Stop and wait for the user to explicitly approve this exact publication request.',
@@ -195,12 +214,14 @@ for my $skill (sort keys %skill_phrases) {
         unless $content =~ /^\$ARGUMENTS\n\z/m;
     require_phrases($path, $content, @operating_rules, @{$skill_phrases{$skill}});
     if ($skill eq 'task-run') {
+        die "$path must invoke task-accept instead of suggesting it\n"
+            if index($content, 'Suggest `/cxe:task-accept`') >= 0;
         my ($brief) = $content =~ /^```markdown\n(.*?)^```$/ms;
         die "$path must include an inline brief of at most 60 lines\n"
             unless defined($brief) && (() = $brief =~ /\n/g) <= 60;
         require_phrases($path, $brief, '## Goal and deliverables', '## Baseline and scope',
             '## Acceptance', '## Execution boundaries', '## Handoff',
-            'Claude reviews and never edits repository code', 'They grant no authority.',
+            'Claude reviews and does not edit repository code', 'They grant no authority.',
             'selected sandbox <mode>, authorized network access <scope>, and owned temporary paths',
             'Check disk space before work', 'Keep at most four active cxe runs',
             'recorded PID or PGID', 'delete only temporary paths you created',
